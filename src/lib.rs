@@ -1,196 +1,96 @@
-// Template placeholder. Replace with your crate's implementation; the
-// shapes below (a decision returned as a value, an error variant that
-// names the offending input, an injected environment) are the ones the
-// tests are written against.
+//! Name the git commit in a CLI's `--version` for every build but the
+//! release.
+//!
+//! Called from a build script, [`emit`] sets an environment variable to
+//! the crate's version, bare for the release and followed by the commit
+//! for any other build, for the binary to print as its version.
 
-use std::fmt;
+mod build_id;
+mod git_location;
+mod refs;
 
-/// How big a collection of `count` items is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Size {
-    Empty,
-    Small,
-    Large,
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// What [`emit`] needs from the calling build script.
+pub struct Options<'a> {
+    /// The environment variable the build id is set in, read by the
+    /// binary with `env!`.
+    pub env_name: &'a str,
 }
 
-/// A count that cannot be classified.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SizeError {
-    /// The count was negative; the value is carried so the caller can say
-    /// which one.
-    Negative(i64),
-}
-
-impl fmt::Display for SizeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SizeError::Negative(n) => write!(f, "count {n} is negative"),
-        }
-    }
-}
-
-impl std::error::Error for SizeError {}
-
-/// The environment variable that overrides [`DEFAULT_LARGE_THRESHOLD`].
-pub const LARGE_THRESHOLD_VAR: &str = "BUILD_COMMIT_LARGE_THRESHOLD";
-
-/// Counts at or above this are [`Size::Large`] unless the environment
-/// says otherwise.
-pub const DEFAULT_LARGE_THRESHOLD: i64 = 10;
-
-/// Classify `count` with the default threshold.
+/// Set `options.env_name` to the build id, and tell cargo when to run the
+/// build script again.
 ///
-/// ```
-/// use build_commit::{classify, Size, SizeError};
+/// In the build script's `main`:
 ///
-/// assert_eq!(classify(0), Ok(Size::Empty));
-/// assert_eq!(classify(10), Ok(Size::Large));
-/// assert_eq!(classify(-1), Err(SizeError::Negative(-1)));
+/// ```no_run
+/// build_commit::emit(&build_commit::Options {
+///     env_name: "CRATE_VERSION_WITH_BUILD",
+/// });
 /// ```
-pub fn classify(count: i64) -> Result<Size, SizeError> {
-    classify_with(count, DEFAULT_LARGE_THRESHOLD)
+pub fn emit(options: &Options) {
+    // The calling crate's version, which cargo sets for its build script.
+    // `env!` here would be build-commit's own.
+    let version = std::env::var("CARGO_PKG_VERSION")
+        .expect("cargo sets CARGO_PKG_VERSION for a build script");
+
+    watch_refs(&version);
+
+    let sha =
+        git(["rev-parse", "--short", "HEAD"]).expect("git could not read HEAD in this checkout");
+    // `for-each-ref`, not `git tag`: with `column.ui=always`, `git tag`
+    // prints several tags to a line even into a pipe.
+    //
+    // A failed query is not "no tags": on the release commit it would print
+    // a sha. Keep the sha, which cannot pass for a release, and say so.
+    let tags = git([
+        "for-each-ref",
+        "--points-at",
+        "HEAD",
+        "--format=%(refname)",
+        "refs/tags",
+    ])
+    .unwrap_or_else(|| {
+        println!("cargo:warning=git could not list the tags at HEAD; --version names the commit");
+        String::new()
+    });
+    let refs: Vec<&str> = tags.lines().collect();
+
+    let id = build_id::build_id(
+        &version,
+        &build_id::Source::Commit {
+            sha: &sha,
+            refs: &refs,
+        },
+    );
+    println!("cargo:rustc-env={}={id}", options.env_name);
 }
 
-/// Classify `count`: zero is empty, anything from `large_threshold` up is
-/// large, everything in between is small.
-pub fn classify_with(count: i64, large_threshold: i64) -> Result<Size, SizeError> {
-    if count < 0 {
-        return Err(SizeError::Negative(count));
-    }
-    if count == 0 {
-        Ok(Size::Empty)
-    } else if count >= large_threshold {
-        Ok(Size::Large)
-    } else {
-        Ok(Size::Small)
-    }
-}
-
-/// The large threshold, read through `env` so tests can pass a fixed map
-/// instead of mutating the process environment (`std::env::set_var` is
-/// unsafe under parallel tests). An unset, empty, unparsable, or
-/// non-positive value falls back to [`DEFAULT_LARGE_THRESHOLD`]: a
-/// threshold of zero or less would make every non-empty count large and
-/// `Small` unreachable, which is a typo, not a setting.
-pub fn large_threshold(env: impl Fn(&str) -> Option<String>) -> i64 {
-    env(LARGE_THRESHOLD_VAR)
-        .filter(|v| !v.trim().is_empty())
-        .and_then(|v| v.trim().parse().ok())
-        .filter(|t: &i64| *t > 0)
-        .unwrap_or(DEFAULT_LARGE_THRESHOLD)
-}
-
-/// [`large_threshold`] read from the real process environment.
-pub fn large_threshold_from_process_env() -> i64 {
-    large_threshold(|key| std::env::var(key).ok())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |key| {
-            pairs
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| v.to_string())
+/// Re-run on the paths `refs::ref_watches` names.
+fn watch_refs(version: &str) {
+    // `None` on a detached HEAD, where a commit rewrites HEAD itself.
+    let branch = git(["symbolic-ref", "-q", "HEAD"]);
+    let resolved = git(refs::ref_query(version, branch.as_deref())).unwrap_or_default();
+    let resolved: Vec<&str> = resolved.lines().collect();
+    if let Some(paths) = refs::ref_watches(&resolved, |path| Path::new(path).exists()) {
+        for path in paths {
+            println!("cargo:rerun-if-changed={path}");
         }
     }
+}
 
-    #[test]
-    fn zero_items_is_empty() {
-        assert_eq!(classify(0), Ok(Size::Empty));
-    }
-
-    #[test]
-    fn one_below_the_threshold_is_small() {
-        assert_eq!(classify(DEFAULT_LARGE_THRESHOLD - 1), Ok(Size::Small));
-    }
-
-    #[test]
-    fn the_threshold_itself_is_large() {
-        // Kills `replace >= with <`, the one mutant cargo-mutants emits
-        // for this operator: 10 < 10 is false, so the threshold lands in
-        // Small.
-        assert_eq!(classify(DEFAULT_LARGE_THRESHOLD), Ok(Size::Large));
-    }
-
-    #[test]
-    fn a_negative_count_is_an_error_naming_the_count() {
-        match classify(-3) {
-            Err(SizeError::Negative(n)) => assert_eq!(n, -3),
-            other => panic!("expected Negative, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_error_message_names_the_count() {
-        let msg = SizeError::Negative(-3).to_string();
-        assert!(
-            msg.contains("-3"),
-            "message must carry the value; got: {msg}"
-        );
-    }
-
-    #[test]
-    fn an_explicit_threshold_wins_over_the_default() {
-        assert_eq!(classify_with(3, 3), Ok(Size::Large));
-    }
-
-    #[test]
-    fn the_threshold_comes_from_the_environment_when_set() {
-        assert_eq!(large_threshold(env_of(&[(LARGE_THRESHOLD_VAR, "3")])), 3);
-    }
-
-    #[test]
-    fn an_unset_threshold_falls_back_to_the_default() {
-        assert_eq!(large_threshold(env_of(&[])), DEFAULT_LARGE_THRESHOLD);
-    }
-
-    #[test]
-    fn an_empty_threshold_counts_as_unset() {
-        // The boundary the code special-cases: `Some("")` is not a value.
-        assert_eq!(
-            large_threshold(env_of(&[(LARGE_THRESHOLD_VAR, "  ")])),
-            DEFAULT_LARGE_THRESHOLD
-        );
-    }
-
-    #[test]
-    fn a_non_positive_threshold_falls_back_to_the_default() {
-        // Zero would make Small unreachable; `> 0` mutated to `>= 0` lets it through.
-        for value in ["0", "-5"] {
-            assert_eq!(
-                large_threshold(env_of(&[(LARGE_THRESHOLD_VAR, value)])),
-                DEFAULT_LARGE_THRESHOLD,
-                "threshold {value} must fall back"
-            );
-        }
-    }
-
-    #[test]
-    fn a_threshold_of_one_is_the_smallest_accepted() {
-        // The boundary of the `> 0` filter: 1 is a real setting, 0 is not.
-        assert_eq!(large_threshold(env_of(&[(LARGE_THRESHOLD_VAR, "1")])), 1);
-    }
-
-    #[test]
-    fn the_process_env_wrapper_reads_the_same_variable_as_the_seam() {
-        // Guards the wiring only: the wrapper must delegate to the seam
-        // over the real environment, whatever that environment holds.
-        // Every claim about the parsing lives in the tests above.
-        assert_eq!(
-            large_threshold_from_process_env(),
-            large_threshold(|key| std::env::var(key).ok())
-        );
-    }
-
-    #[test]
-    fn an_unparsable_threshold_falls_back_to_the_default() {
-        assert_eq!(
-            large_threshold(env_of(&[(LARGE_THRESHOLD_VAR, "ten")])),
-            DEFAULT_LARGE_THRESHOLD
-        );
-    }
+/// Trimmed stdout of a git command that succeeded, empty when it printed
+/// nothing; `None` when it failed.
+fn git(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Option<String> {
+    let mut git = Command::new("git");
+    git_location::clear_git_location(&mut git);
+    let out = git
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8(out.stdout).ok()?.trim().to_string())
 }

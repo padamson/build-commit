@@ -18,8 +18,8 @@ The newest copy is mdbook-listings `42980d6` (`build.rs`,
 - The six tests that build a scratch crate with real git and cargo become
   integration tests, each building a consumer crate that depends on this
   one by path.
-- The seed library (`classify`) and its tests stay until the first slice
-  replaces them.
+- Each piece of the recipe arrives with the test that asks for it, so
+  the slices do not port in the recipe's file order.
 
 The MSRV stays at 1.88 or below, since cqa-grader builds with 1.88.
 
@@ -163,13 +163,15 @@ narrows from there.
 
 A test is a claim about behavior, named as the claim, one claim per
 test, asserting the value (`assert_eq!` on an enum, `matches!` on the
-error variant and what it names) rather than prose. The seed crate shows
-the shapes: a decision returned as a value, an error that carries the
-offending input, an environment read through an injected lookup, a
-`TempDir`-owning fixture and a bounded poll in `tests/common/mod.rs`,
-and one `#[ignore = "reason; run with ..."]` test as the gate for
-anything a fresh clone may lack. Never `return` from a test because a
-precondition is missing.
+error variant and what it names) rather than prose. The decisions
+(`src/build_id.rs`, `src/refs.rs`) are pure functions with unit tests
+beside them, given what git reported and an injected `exists` in place
+of the filesystem. `tests/version.rs` builds a scratch consumer
+(`tests/common/mod.rs`, a `TempDir`-owning fixture) with real git and
+cargo, at a version other than this crate's own, and asserts what its
+binary prints. A test that needs something a fresh clone may lack is
+gated with `#[ignore = "reason; run with ..."]`. Never `return` from a
+test because a precondition is missing.
 
 `.config/nextest.toml` bounds every test with a slow-timeout; the hook
 runs the default profile (no retries) and CI runs `--profile ci` (one

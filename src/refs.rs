@@ -1,0 +1,240 @@
+//! Which paths under `.git` the build script re-runs on, so the build id
+//! changes when a checkout, a commit, a tag, or the index could change it.
+
+/// The `git rev-parse` arguments whose answer [`ref_watches`] reads, in
+/// the order it reads them: the common directory, then each path HEAD,
+/// the refs, the index, the repository's own ignore rules, and the release
+/// tag `v<version>` live at, and the branch's ref file unless HEAD is
+/// detached (`branch` is `None`). `--git-path` resolves each in a worktree
+/// too, relative to the directory git runs in. `reftable` there is the
+/// worktree's own stack; branches and tags go to the common directory's,
+/// hence `--git-common-dir`.
+pub(crate) fn ref_query(version: &str, branch: Option<&str>) -> Vec<String> {
+    let mut query = vec!["rev-parse".to_string(), "--git-common-dir".to_string()];
+    let release_tag = crate::build_id::release_tag(version);
+    let paths = [
+        "HEAD",
+        "packed-refs",
+        "reftable",
+        "refs/heads",
+        "refs/tags",
+        "index",
+        "info/exclude",
+        release_tag.as_str(),
+    ];
+    for path in paths.into_iter().chain(branch) {
+        query.extend(["--git-path".to_string(), path.to_string()]);
+    }
+    query
+}
+
+/// The paths to re-run on, from git's answer to [`ref_query`]. `None`
+/// when the answer is short, which means git did not run. Paths that do
+/// not exist are dropped, since cargo re-runs on every build for one.
+pub(crate) fn ref_watches(resolved: &[&str], exists: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let [
+        common,
+        head,
+        packed,
+        reftable,
+        heads_dir,
+        tags_dir,
+        index,
+        exclude,
+        tag_file,
+        branch_file @ ..,
+    ] = resolved
+    else {
+        return None;
+    };
+    let loose_or = |file: &str, dir: &str| {
+        if exists(file) {
+            file.to_string()
+        } else {
+            dir.to_string()
+        }
+    };
+    let mut watch = vec![
+        head.to_string(),
+        packed.to_string(),
+        reftable.to_string(),
+        format!("{common}/reftable"),
+        index.to_string(),
+        exclude.to_string(),
+        loose_or(tag_file, tags_dir),
+    ];
+    if let [branch_file] = branch_file {
+        watch.push(loose_or(branch_file, heads_dir));
+    }
+    watch.retain(|path| exists(path));
+    watch.sort();
+    watch.dedup();
+    Some(watch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ref_query_asks_for_the_release_tag_and_the_branch() {
+        assert_eq!(
+            ref_query("0.1.0", Some("refs/heads/main")),
+            [
+                "rev-parse",
+                "--git-common-dir",
+                "--git-path",
+                "HEAD",
+                "--git-path",
+                "packed-refs",
+                "--git-path",
+                "reftable",
+                "--git-path",
+                "refs/heads",
+                "--git-path",
+                "refs/tags",
+                "--git-path",
+                "index",
+                "--git-path",
+                "info/exclude",
+                "--git-path",
+                "refs/tags/v0.1.0",
+                "--git-path",
+                "refs/heads/main",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_detached_head_asks_for_no_branch() {
+        let query = ref_query("0.1.0", None);
+        assert_eq!(query.last().map(String::as_str), Some("refs/tags/v0.1.0"));
+    }
+
+    /// git's answer to [`ref_query`] for a repository at `.git`, with HEAD
+    /// on `main` unless `detached`, built from the query itself so the two
+    /// functions are held to one order.
+    fn resolved(detached: bool) -> Vec<String> {
+        let branch = (!detached).then_some("refs/heads/main");
+        let query = ref_query("0.1.0", branch);
+        let mut args = query.iter().skip(1);
+        let mut lines = Vec::new();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--git-common-dir" => lines.push(".git".to_string()),
+                "--git-path" => lines.push(format!(".git/{}", args.next().unwrap())),
+                other => panic!("an argument git's answer has no line for: {other}"),
+            }
+        }
+        lines
+    }
+
+    fn watches(resolved: &[String], existing: &[&str]) -> Vec<String> {
+        let resolved: Vec<&str> = resolved.iter().map(String::as_str).collect();
+        ref_watches(&resolved, |path| existing.contains(&path)).expect("a full answer")
+    }
+
+    #[test]
+    fn the_loose_release_tag_and_branch_are_watched_as_their_own_files() {
+        let existing = [
+            ".git/HEAD",
+            ".git/packed-refs",
+            ".git/refs/heads",
+            ".git/refs/tags",
+            ".git/refs/tags/v0.1.0",
+            ".git/refs/heads/main",
+        ];
+        assert_eq!(
+            watches(&resolved(false), &existing),
+            [
+                ".git/HEAD",
+                ".git/packed-refs",
+                ".git/refs/heads/main",
+                ".git/refs/tags/v0.1.0",
+            ]
+        );
+    }
+
+    // Before the release tag is made, and once `git gc` packs the branch,
+    // the file that changes has no path yet: its directory is what gets
+    // written.
+    #[test]
+    fn an_absent_tag_or_packed_branch_is_watched_through_its_directory() {
+        let existing = [
+            ".git/HEAD",
+            ".git/packed-refs",
+            ".git/refs/heads",
+            ".git/refs/tags",
+        ];
+        assert_eq!(
+            watches(&resolved(false), &existing),
+            [
+                ".git/HEAD",
+                ".git/packed-refs",
+                ".git/refs/heads",
+                ".git/refs/tags",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_detached_head_watches_no_branch() {
+        let existing = [".git/HEAD", ".git/refs/heads", ".git/refs/tags"];
+        assert_eq!(
+            watches(&resolved(true), &existing),
+            [".git/HEAD", ".git/refs/tags"]
+        );
+    }
+
+    // A reftable repository keeps its refs in `reftable/`, and a linked
+    // worktree's branches and tags are in the common directory's stack.
+    #[test]
+    fn a_reftable_repository_watches_both_stacks() {
+        let mut answer = resolved(false);
+        answer[0] = ".git-common".to_string();
+        answer[3] = ".git/worktrees/wt/reftable".to_string();
+        let existing = [
+            ".git/HEAD",
+            ".git/worktrees/wt/reftable",
+            ".git-common/reftable",
+        ];
+        assert_eq!(
+            watches(&answer, &existing),
+            [
+                ".git-common/reftable",
+                ".git/HEAD",
+                ".git/worktrees/wt/reftable",
+            ]
+        );
+    }
+
+    // Staging, unstaging, and an ignore rule change what `git status` says
+    // of the sources without touching one.
+    #[test]
+    fn the_index_and_the_local_ignore_rules_are_watched() {
+        let existing = [".git/HEAD", ".git/index", ".git/info/exclude"];
+        assert_eq!(
+            watches(&resolved(true), &existing),
+            [".git/HEAD", ".git/index", ".git/info/exclude"]
+        );
+    }
+
+    // Outside a worktree, a reftable repository's own stack and the common
+    // directory's are one path.
+    #[test]
+    fn one_reftable_stack_is_watched_once() {
+        let existing = [".git/HEAD", ".git/reftable"];
+        assert_eq!(
+            watches(&resolved(true), &existing),
+            [".git/HEAD", ".git/reftable"]
+        );
+    }
+
+    #[test]
+    fn a_short_answer_means_git_did_not_run() {
+        assert_eq!(ref_watches(&[], |_| true), None);
+        let answer = resolved(true);
+        let short: Vec<&str> = answer[..8].iter().map(String::as_str).collect();
+        assert_eq!(ref_watches(&short, |_| true), None);
+    }
+}
