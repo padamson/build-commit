@@ -1,13 +1,13 @@
 ---
-name: my-project
-description: Use when working with my-project — replace this line with the one-sentence trigger that tells an agent when to load this skill, naming the files, commands, or tasks that identify the situation.
+name: build-commit
+description: Use when a Rust CLI's --version should name the git commit it was built from, when a build.rs calls build_commit, or when replacing a hand-copied build.rs, build/build_id.rs, and build/git_location.rs recipe with the build-commit build-dependency; covers the source list, the release check, and why a bare version means the release.
 license: MIT OR Apache-2.0
 metadata:
-  version: "0.1.1"
+  version: "0.1.2"
   internal: true
 ---
 
-# my-project
+# build-commit
 
 <!--
 Template users: this directory is the shape of a skill that

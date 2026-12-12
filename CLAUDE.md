@@ -1,6 +1,27 @@
-# Project Name
+# build-commit
 
-<!-- Replace with a one-line description of what this project does -->
+A build-dependency that names the git commit in a CLI's `--version` for
+every build but the release. The README's table is the contract: the bare
+version for a packaged copy or a clean checkout at `v<version>`, and
+`(<sha>)`, `(<sha>-dirty)`, or `(commit unknown)` for everything else.
+
+## Where the code comes from
+
+The crate is the `build.rs` recipe that panschema, mdbook-listings,
+cqa-grader, and rust-project-template's SETUP.md each carried as a copy.
+The newest copy is mdbook-listings `42980d6` (`build.rs`,
+`build/build_id.rs`, `build/git_location.rs`, and 30 tests in
+`tests/version.rs`), and the port starts from it, slice by slice:
+
+- The pure decisions in `build_id.rs` become the library's core and its
+  unit tests, with no git in them.
+- The six tests that build a scratch crate with real git and cargo become
+  integration tests, each building a consumer crate that depends on this
+  one by path.
+- The seed library (`classify`) and its tests stay until the first slice
+  replaces them.
+
+The MSRV stays at 1.88 or below, since cqa-grader builds with 1.88.
 
 ## Development
 
@@ -87,8 +108,9 @@ Dependabot malware alerts, and the crate's Trusted Publisher.
 
 ## Agent skills
 
-`skills/my-project/` is the skill this crate ships to consumers. Edits to
-it must bump `metadata.version` in its `SKILL.md`; the pre-commit hook
+`skills/build-commit/` is the skill this crate ships to consumers. It
+stays hidden from installers (`metadata.internal: true`) until the first
+release. Edits to it must bump `metadata.version` in its `SKILL.md`; the pre-commit hook
 and the `Skill version guard` CI job both enforce that.
 
 Skills of tools this crate depends on are managed installs, not vendored:
@@ -186,5 +208,3 @@ tag that commit, not the one you published from. Without the policy,
 every push, and the tag's vet gate with it. The tag's run then finds the
 version on crates.io, skips the publish, and creates the GitHub Release.
 A crate new to the workspace gets the same order.
-
-<!-- Add custom skills under .claude/skills/ as needed -->

@@ -1,14 +1,14 @@
 [package]
-name = "my-project"
+name = "build-commit"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
-description = "A short description of your project"
-repository = "https://github.com/OWNER/REPO"
-authors = ["Your Name"]
-categories = []
-keywords = []
+description = "Name the git commit in a CLI's --version for every build but the release"
+repository = "https://github.com/padamson/build-commit"
+authors = ["Paul Adamson"]
+categories = ["development-tools::build-utils"]
+keywords = ["version", "git", "build-script", "commit", "cli"]
 
 [lints.rust]
 # Nothing here has a reason to reach for unsafe. `deny` (not `forbid`)
