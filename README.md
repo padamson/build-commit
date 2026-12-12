@@ -50,7 +50,7 @@ them is what makes a build at the release tag print `-dirty`:
 ```rust
 fn main() {
     build_commit::emit(&build_commit::Options {
-        sources: &["src", "Cargo.toml", "Cargo.lock", ".gitignore"],
+        sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"],
         repo_root: ".",
         env_name: "CRATE_VERSION_WITH_BUILD",
     });

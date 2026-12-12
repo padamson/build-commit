@@ -19,9 +19,22 @@ mod git_location;
 /// should read the consumer's prints the wrong one.
 pub const VERSION: &str = "3.1.4";
 
-const MAIN_RS: &str = "fn main() {\n    println!(\"{}\", env!(\"CRATE_VERSION_WITH_BUILD\"));\n}\n";
+pub const MAIN_RS: &str =
+    "fn main() {\n    println!(\"{}\", env!(\"CRATE_VERSION_WITH_BUILD\"));\n}\n";
 
-const BUILD_RS: &str = "fn main() {\n    build_commit::emit(&build_commit::Options {\n        env_name: \"CRATE_VERSION_WITH_BUILD\",\n    });\n}\n";
+// `.cargo/config.toml` is a source the fixture never writes. The log line
+// counts the script's runs, outside the crate so that git does not see it.
+const BUILD_RS: &str = r#"fn main() {
+    build_commit::emit(&build_commit::Options {
+        sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore", ".cargo/config.toml"],
+        env_name: "CRATE_VERSION_WITH_BUILD",
+    });
+    use std::io::Write;
+    let log = std::env::var_os("SCRATCH_RUN_LOG").expect("the fixture sets SCRATCH_RUN_LOG");
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+    writeln!(log, "ran").unwrap();
+}
+"#;
 
 /// A consumer crate in a temporary directory, with this crate as a
 /// build-dependency by path, whose binary prints the id its build script
@@ -108,6 +121,7 @@ impl Scratch {
     fn cargo(&self, args: &[&str], env: &[(&str, &str)]) -> String {
         let mut cargo = Command::new(env!("CARGO"));
         self.isolate(&mut cargo);
+        cargo.env("SCRATCH_RUN_LOG", self.run_log());
         cargo.envs(env.iter().copied());
         stdout_of(cargo.current_dir(&self.dir).args(args), "cargo", args)
     }
@@ -119,6 +133,19 @@ impl Scratch {
 
     pub fn id(&self) -> String {
         self.id_with(&[])
+    }
+
+    /// How many times the consumer's build script has run.
+    pub fn script_runs(&self) -> usize {
+        match fs::read_to_string(self.run_log()) {
+            Ok(log) => log.lines().count(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => panic!("read {}: {e}", self.run_log().display()),
+        }
+    }
+
+    fn run_log(&self) -> PathBuf {
+        self.root.join("script-runs.log")
     }
 
     pub fn short_head(&self) -> String {

@@ -1,5 +1,5 @@
-//! Which paths under `.git` the build script re-runs on, so the build id
-//! changes when a checkout, a commit, a tag, or the index could change it.
+//! Which paths the build script re-runs on, so the build id changes when a
+//! checkout, a commit, a tag, the index, or a source could change it.
 
 /// The `git rev-parse` arguments whose answer [`ref_watches`] reads, in
 /// the order it reads them: the common directory, then each path HEAD,
@@ -70,6 +70,19 @@ pub(crate) fn ref_watches(resolved: &[&str], exists: impl Fn(&str) -> bool) -> O
     watch.sort();
     watch.dedup();
     Some(watch)
+}
+
+/// The `sources` to re-run on: those that exist, since cargo re-runs on
+/// every build for a path that does not.
+pub(crate) fn source_watches<'a>(
+    sources: &[&'a str],
+    exists: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    sources
+        .iter()
+        .copied()
+        .filter(|path| exists(path))
+        .collect()
 }
 
 #[cfg(test)]
@@ -236,5 +249,14 @@ mod tests {
         let answer = resolved(true);
         let short: Vec<&str> = answer[..8].iter().map(String::as_str).collect();
         assert_eq!(ref_watches(&short, |_| true), None);
+    }
+
+    #[test]
+    fn a_source_that_does_not_exist_is_not_watched() {
+        assert_eq!(
+            source_watches(&["src", ".gitignore", "build.rs"], |path| path
+                != ".gitignore"),
+            ["src", "build.rs"]
+        );
     }
 }
