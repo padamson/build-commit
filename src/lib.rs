@@ -11,7 +11,9 @@ mod refs;
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+use build_id::Source;
 
 /// What [`emit`] needs from the calling build script.
 pub struct Options<'a> {
@@ -45,21 +47,43 @@ pub fn emit(options: &Options) {
         "build_commit::Options::sources is empty; list the files and directories the binary is built from",
     );
 
-    rerun_if_changed(ref_watches(&version));
-    rerun_if_changed(refs::source_watches(options.sources, |path| {
-        Path::new(path).exists()
-    }));
+    // Only the crate's own checkout (`.git` is a file in a worktree): git
+    // run from anywhere else walks up to whatever repository is around it,
+    // a project that vendors the crate or a home directory under git, and
+    // names that one's HEAD. It walks up past a `.git` that is not a
+    // repository too, which `--show-cdup` shows by naming the way up.
+    if !exists(".git") || git(["rev-parse", "--show-cdup"]).is_ok_and(|up| !up.is_empty()) {
+        // Only the sources: with no watch, cargo re-runs the script on a
+        // change to any file in the package. The first edit to one after a
+        // `git init` looks again.
+        watch_sources(options.sources);
+        set(options.env_name, &version, &Source::Unknown);
+        return;
+    }
 
-    let sha =
-        git(["rev-parse", "--short", "HEAD"]).expect("git could not read HEAD in this checkout");
+    // Ahead of everything that can fail: a build that could not read git
+    // has to run again once it can, to name its commit.
+    watch_refs(&version);
+    watch_sources(options.sources);
+
+    let sha = match git(["rev-parse", "--short", "HEAD"]) {
+        Ok(sha) => sha,
+        Err(reason) => {
+            warn(&format!(
+                "git could not read HEAD in this checkout ({reason}); --version says the commit is unknown"
+            ));
+            set(options.env_name, &version, &Source::Unknown);
+            return;
+        }
+    };
 
     let status = git(status_query);
-    if status.is_none() {
-        println!(
-            "cargo:warning=git could not compare the sources with HEAD; --version marks the build -dirty"
-        );
+    if let Err(reason) = &status {
+        warn(&format!(
+            "git could not compare the sources with HEAD ({reason}); --version marks the build -dirty"
+        ));
     }
-    let dirty = build_id::is_dirty(status.as_deref());
+    let dirty = build_id::is_dirty(status.as_deref().ok());
 
     // `for-each-ref`, not `git tag`: with `column.ui=always`, `git tag`
     // prints several tags to a line even into a pipe.
@@ -73,31 +97,65 @@ pub fn emit(options: &Options) {
         "--format=%(refname)",
         "refs/tags",
     ])
-    .unwrap_or_else(|| {
-        println!("cargo:warning=git could not list the tags at HEAD; --version names the commit");
+    .unwrap_or_else(|reason| {
+        warn(&format!(
+            "git could not list the tags at HEAD ({reason}); --version names the commit"
+        ));
         String::new()
     });
     let refs: Vec<&str> = tags.lines().collect();
 
-    let id = build_id::build_id(
+    set(
+        options.env_name,
         &version,
-        &build_id::Source::Commit {
+        &Source::Commit {
             sha: &sha,
             dirty,
             refs: &refs,
         },
     );
-    println!("cargo:rustc-env={}={id}", options.env_name);
 }
 
-/// The paths under `.git` that `refs::ref_watches` names, none when git
+fn set(env_name: &str, version: &str, source: &Source) {
+    println!(
+        "cargo:rustc-env={env_name}={}",
+        build_id::build_id(version, source)
+    );
+}
+
+fn warn(message: &str) {
+    println!("cargo:warning={}", one_line(message));
+}
+
+/// Re-run when the answer can have changed: a checkout, a commit, the
+/// release tag, a repack, the index. Which paths stand for those is
+/// `refs::ref_watches`'s decision, or `refs::unread_watches`'s when git
 /// does not answer.
-fn ref_watches(version: &str) -> Vec<String> {
-    // `None` on a detached HEAD, where a commit rewrites HEAD itself.
-    let branch = git(["symbolic-ref", "-q", "HEAD"]);
+fn watch_refs(version: &str) {
+    // `Err` on a detached HEAD, where a commit rewrites HEAD itself.
+    let branch = git(["symbolic-ref", "-q", "HEAD"]).ok();
     let resolved = git(refs::ref_query(version, branch.as_deref())).unwrap_or_default();
     let resolved: Vec<&str> = resolved.lines().collect();
-    refs::ref_watches(&resolved, |path| Path::new(path).exists()).unwrap_or_default()
+    match refs::ref_watches(&resolved, exists) {
+        Some(paths) => rerun_if_changed(paths),
+        // git cannot run here (not on PATH, or it refuses the checkout), so
+        // the build says the commit is unknown. Watching PATH and the paths
+        // named without git tries again when git may have appeared and at
+        // the next checkout or commit, without re-running on every build.
+        None => {
+            rerun_if_changed(refs::unread_watches(exists));
+            println!("cargo:rerun-if-env-changed=PATH");
+        }
+    }
+}
+
+fn watch_sources(sources: &[&str]) {
+    rerun_if_changed(refs::source_watches(sources, exists));
+}
+
+/// Whether `path`, relative to the crate's directory, exists.
+fn exists(path: &str) -> bool {
+    Path::new(path).exists()
 }
 
 fn rerun_if_changed(paths: impl IntoIterator<Item = impl std::fmt::Display>) {
@@ -107,8 +165,8 @@ fn rerun_if_changed(paths: impl IntoIterator<Item = impl std::fmt::Display>) {
 }
 
 /// Trimmed stdout of a git command that succeeded, empty when it printed
-/// nothing; `None` when it failed.
-fn git(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Option<String> {
+/// nothing; why it failed otherwise.
+fn git(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<String, String> {
     let mut git = Command::new("git");
     git_location::clear_git_location(&mut git);
     // The status query reads its sources with `--literal-pathspecs`, which
@@ -123,9 +181,43 @@ fn git(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Option<String> {
     }
     let out = git
         .args(args)
-        .stderr(Stdio::null())
         .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    Some(String::from_utf8(out.stdout).ok()?.trim().to_string())
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(match stderr.trim() {
+            "" => format!("git {}", out.status),
+            stderr => stderr.to_string(),
+        });
+    }
+    let stdout =
+        String::from_utf8(out.stdout).map_err(|_| "git printed bytes that are not UTF-8")?;
+    Ok(stdout.trim().to_string())
+}
+
+/// `text` on one line. cargo reads each line a build script prints as its
+/// own instruction, so a second line of git's stderr in a warning would be
+/// dropped, or read as an instruction if it began with `cargo:`.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_over_several_lines_is_put_on_one() {
+        let stderr = "fatal: detected dubious ownership in repository at '/r'\r\n\
+                      To add an exception for this directory, call:\n\
+                      \n\
+                      \tgit config --global --add safe.directory /r\n";
+
+        assert_eq!(
+            one_line(stderr),
+            "fatal: detected dubious ownership in repository at '/r' \
+             To add an exception for this directory, call: \
+             git config --global --add safe.directory /r"
+        );
+    }
 }

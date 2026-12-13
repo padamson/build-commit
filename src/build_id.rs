@@ -2,6 +2,10 @@
 
 /// Where the build's source came from, as far as git can tell.
 pub(crate) enum Source<'a> {
+    /// No commit to name: a source tree without git of its own (a ZIP
+    /// download, a crate inside another repository), or a checkout git
+    /// could not read.
+    Unknown,
     /// HEAD, by its short `sha`; `dirty` when the sources differ from it,
     /// and the full names of the `refs` that point at it.
     Commit {
@@ -15,6 +19,7 @@ pub(crate) enum Source<'a> {
 /// commit for anything else.
 pub(crate) fn build_id(version: &str, source: &Source) -> String {
     match source {
+        Source::Unknown => format!("{version} (commit unknown)"),
         Source::Commit {
             sha, dirty: true, ..
         } => format!("{version} ({sha}-dirty)"),
@@ -92,6 +97,14 @@ mod tests {
                 refs,
             },
         )
+    }
+
+    #[test]
+    fn a_tree_with_no_readable_commit_says_the_commit_is_unknown() {
+        assert_eq!(
+            build_id("0.1.0", &Source::Unknown),
+            "0.1.0 (commit unknown)"
+        );
     }
 
     #[test]

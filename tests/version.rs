@@ -5,6 +5,10 @@ mod common;
 
 use common::{MAIN_RS, Scratch, VERSION};
 
+/// Makes git refuse the checkout the way it does one owned by another
+/// user, until a `safe.directory` allows it (git 2.35.2 and later).
+const REFUSED: &[(&str, &str)] = &[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")];
+
 #[test]
 fn a_commit_off_any_tag_prints_its_sha() {
     let scratch = Scratch::committed();
@@ -116,6 +120,155 @@ fn a_new_file_outside_the_sources_leaves_the_build_clean() {
         scratch.id(),
         format!("{VERSION} ({})", scratch.short_head())
     );
+}
+
+// A ZIP download, or a crate copied out of its repository.
+#[test]
+fn a_tree_with_no_git_says_the_commit_is_unknown() {
+    let scratch = Scratch::new("crate");
+
+    assert_eq!(scratch.id(), format!("{VERSION} (commit unknown)"));
+}
+
+// git run in a crate with no `.git` of its own walks up, to a project that
+// vendors it or a home directory under git, and names that one's HEAD.
+#[test]
+fn a_crate_inside_another_repository_says_the_commit_is_unknown() {
+    let scratch = Scratch::new("outer/inner");
+    scratch.commit_outer();
+
+    assert_eq!(scratch.id(), format!("{VERSION} (commit unknown)"));
+}
+
+// git skips a `.git` that is not a repository and walks up the same way.
+#[test]
+fn a_dot_git_that_is_no_repository_does_not_name_the_commit_around_it() {
+    let scratch = Scratch::new("outer/inner");
+    scratch.commit_outer();
+    std::fs::create_dir(scratch.dir.join(".git")).unwrap();
+
+    assert_eq!(scratch.id(), format!("{VERSION} (commit unknown)"));
+}
+
+// With no commit to name, the script watches only the sources, so the
+// first edit after a `git init` looks again.
+#[test]
+fn a_tree_built_before_git_init_names_its_commit_at_the_next_edit() {
+    let scratch = Scratch::new("crate");
+    assert_eq!(
+        scratch.id(),
+        format!("{VERSION} (commit unknown)"),
+        "precondition: the first build had no commit to name"
+    );
+    scratch.git(&["init", "--quiet"]);
+    scratch.commit_all();
+
+    std::fs::write(
+        scratch.dir.join("src/main.rs"),
+        format!("{MAIN_RS}// edited\n"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        scratch.id(),
+        format!("{VERSION} ({}-dirty)", scratch.short_head())
+    );
+}
+
+// With no watch at all, cargo re-runs the script on a change to any file
+// in the package; a watch on a path that does not exist (`.git`, here)
+// re-runs it on every build.
+#[test]
+fn a_file_outside_the_sources_of_a_tree_with_no_git_does_not_run_the_script_again() {
+    let scratch = Scratch::new("crate");
+    scratch.id();
+    assert_eq!(
+        scratch.script_runs(),
+        1,
+        "precondition: the first build ran it"
+    );
+
+    std::fs::write(scratch.dir.join("notes.txt"), "").unwrap();
+    scratch.id();
+
+    assert_eq!(scratch.script_runs(), 1);
+}
+
+// The variable `REFUSED` sets is not watched, so a watch the script names
+// without git is what re-runs it.
+#[test]
+fn a_build_git_refused_names_the_commit_after_the_next_one() {
+    let scratch = Scratch::committed();
+    assert_eq!(
+        scratch.id_with(REFUSED),
+        format!("{VERSION} (commit unknown)"),
+        "precondition: git refused the first build"
+    );
+
+    scratch.git(&[
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "the next commit",
+    ]);
+
+    assert_eq!(
+        scratch.id(),
+        format!("{VERSION} ({})", scratch.short_head())
+    );
+}
+
+// The watches named without git, like any others, re-run the script only
+// when what they name changes.
+#[test]
+fn an_untouched_build_git_refused_does_not_run_the_script_again() {
+    let scratch = Scratch::committed();
+    scratch.id_with(REFUSED);
+    assert_eq!(
+        scratch.script_runs(),
+        1,
+        "precondition: the first build ran it"
+    );
+
+    scratch.id_with(REFUSED);
+
+    assert_eq!(scratch.script_runs(), 1);
+}
+
+// git's refusal runs over several lines, and the command that fixes it
+// (`git config --global --add safe.directory ...`) is on the last. cargo
+// reads a build script's output a line at a time, so a reason left on
+// several lines loses that command.
+#[test]
+fn a_build_git_refused_warns_with_the_fix_git_gives() {
+    let scratch = Scratch::committed();
+
+    let warnings = scratch.build_warnings_with(REFUSED);
+
+    assert!(
+        warnings.iter().any(|line| line.contains("safe.directory")),
+        "a warning carries git's fix; got {warnings:#?}"
+    );
+}
+
+// A `git` that fails stands in for one missing from PATH. Nothing in the
+// checkout changes between the builds, so only a watch on PATH re-runs the
+// script. A shell script is not a program Windows runs as `git`.
+#[cfg(unix)]
+#[test]
+fn a_build_without_git_names_the_commit_once_git_is_on_path() {
+    let scratch = Scratch::committed();
+    let path = scratch.path_with_failing_git();
+    assert_eq!(
+        scratch.id_with(&[("PATH", &path)]),
+        format!("{VERSION} (commit unknown)"),
+        "precondition: the first build had no git"
+    );
+
+    let id = scratch.id();
+
+    assert_eq!(id, format!("{VERSION} ({})", scratch.short_head()));
 }
 
 // Unstaging moves only the index: no source and no ref changes.

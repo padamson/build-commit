@@ -1,6 +1,11 @@
 //! Which paths the build script re-runs on, so the build id changes when a
 //! checkout, a commit, a tag, the index, or a source could change it.
 
+/// Where HEAD and the refs live under a git directory: what a checkout, a
+/// commit, a tag, or a repack writes. [`ref_watches`] reads git's answer
+/// for each in this order.
+const REF_PATHS: [&str; 5] = ["HEAD", "packed-refs", "reftable", "refs/heads", "refs/tags"];
+
 /// The `git rev-parse` arguments whose answer [`ref_watches`] reads, in
 /// the order it reads them: the common directory, then each path HEAD,
 /// the refs, the index, the repository's own ignore rules, and the release
@@ -12,17 +17,10 @@
 pub(crate) fn ref_query(version: &str, branch: Option<&str>) -> Vec<String> {
     let mut query = vec!["rev-parse".to_string(), "--git-common-dir".to_string()];
     let release_tag = crate::build_id::release_tag(version);
-    let paths = [
-        "HEAD",
-        "packed-refs",
-        "reftable",
-        "refs/heads",
-        "refs/tags",
-        "index",
-        "info/exclude",
-        release_tag.as_str(),
-    ];
-    for path in paths.into_iter().chain(branch) {
+    let paths = REF_PATHS
+        .into_iter()
+        .chain(["index", "info/exclude", release_tag.as_str()]);
+    for path in paths.chain(branch) {
         query.extend(["--git-path".to_string(), path.to_string()]);
     }
     query
@@ -70,6 +68,22 @@ pub(crate) fn ref_watches(resolved: &[&str], exists: impl Fn(&str) -> bool) -> O
     watch.sort();
     watch.dedup();
     Some(watch)
+}
+
+/// The paths to re-run on when git did not answer [`ref_query`], named
+/// without it: HEAD for the next checkout, and the places a commit or a
+/// tag is written, so a build git refused names its commit once git reads
+/// the checkout and the next commit lands. In a linked worktree `.git` is
+/// a file naming the worktree's directory, and only that file can be named.
+pub(crate) fn unread_watches(exists: impl Fn(&str) -> bool) -> Vec<String> {
+    if !exists(".git/HEAD") {
+        return vec![".git".to_string()];
+    }
+    REF_PATHS
+        .map(|path| format!(".git/{path}"))
+        .into_iter()
+        .filter(|path| exists(path))
+        .collect()
 }
 
 /// The `sources` to re-run on: those that exist, since cargo re-runs on
@@ -249,6 +263,31 @@ mod tests {
         let answer = resolved(true);
         let short: Vec<&str> = answer[..8].iter().map(String::as_str).collect();
         assert_eq!(ref_watches(&short, |_| true), None);
+    }
+
+    #[test]
+    fn a_checkout_git_refused_watches_where_a_commit_is_written() {
+        let existing = [
+            ".git/HEAD",
+            ".git/packed-refs",
+            ".git/refs/heads",
+            ".git/refs/tags",
+        ];
+        assert_eq!(unread_watches(|path| existing.contains(&path)), existing);
+    }
+
+    #[test]
+    fn a_reftable_checkout_git_refused_watches_its_stack() {
+        let existing = [".git/HEAD", ".git/reftable"];
+        assert_eq!(
+            unread_watches(|path| existing.contains(&path)),
+            [".git/HEAD", ".git/reftable"]
+        );
+    }
+
+    #[test]
+    fn a_worktree_git_refused_watches_its_dot_git_file() {
+        assert_eq!(unread_watches(|path| path == ".git"), [".git"]);
     }
 
     #[test]

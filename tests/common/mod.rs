@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
@@ -88,8 +88,43 @@ impl Scratch {
     }
 
     pub fn commit_all(&self) {
-        self.git(&["add", "--all"]);
-        self.git(&["commit", "--quiet", "--message", "a commit"]);
+        self.commit_all_in(&self.dir);
+    }
+
+    fn commit_all_in(&self, dir: &Path) {
+        self.git_in(dir, &["add", "--all"]);
+        self.git_in(dir, &["commit", "--quiet", "--message", "a commit"]);
+    }
+
+    /// Make the directory around the consumer a repository with the
+    /// consumer committed in it. For a consumer made with
+    /// `Scratch::new("<outer>/<name>")`.
+    pub fn commit_outer(&self) {
+        let outer = self.dir.parent().expect("a directory around the consumer");
+        assert_ne!(
+            outer, self.root,
+            "the consumer needs a directory of its own around it"
+        );
+        self.git_in(outer, &["init", "--quiet"]);
+        self.commit_all_in(outer);
+    }
+
+    /// This process's PATH with a `git` that always fails ahead of it.
+    #[cfg(unix)]
+    pub fn path_with_failing_git(&self) -> String {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = self.root.join("failing-git");
+        fs::create_dir(&bin).unwrap();
+        let git = bin.join("git");
+        fs::write(&git, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").expect("the test runs with a PATH");
+        let paths = std::iter::once(bin).chain(std::env::split_paths(&path));
+        std::env::join_paths(paths)
+            .unwrap()
+            .into_string()
+            .expect("a PATH that is UTF-8")
     }
 
     /// The developer's and the machine's git configuration are left out:
@@ -118,17 +153,31 @@ impl Scratch {
 
     /// cargo keeps the git variables it was started with, as it does when
     /// a git hook runs it.
-    fn cargo(&self, args: &[&str], env: &[(&str, &str)]) -> String {
+    fn cargo(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut cargo = Command::new(env!("CARGO"));
         self.isolate(&mut cargo);
+        // CI sets `CARGO_TERM_COLOR=always`, which puts escape codes ahead
+        // of the `warning:` lines `build_warnings_with` reads.
+        cargo.env("CARGO_TERM_COLOR", "never");
         cargo.env("SCRATCH_RUN_LOG", self.run_log());
         cargo.envs(env.iter().copied());
-        stdout_of(cargo.current_dir(&self.dir).args(args), "cargo", args)
+        succeeded(cargo.current_dir(&self.dir).args(args), "cargo", args)
+    }
+
+    /// The lines cargo prints for the warnings of the consumer's build
+    /// script, after a build with `env` added.
+    pub fn build_warnings_with(&self, env: &[(&str, &str)]) -> Vec<String> {
+        let out = self.cargo(&["build", "--offline"], env);
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|line| line.starts_with("warning: scratch@"))
+            .map(str::to_string)
+            .collect()
     }
 
     /// What the consumer's binary prints, after a build with `env` added.
     pub fn id_with(&self, env: &[(&str, &str)]) -> String {
-        self.cargo(&["run", "--quiet", "--offline"], env)
+        trimmed_stdout(&self.cargo(&["run", "--quiet", "--offline"], env))
     }
 
     pub fn id(&self) -> String {
@@ -154,6 +203,14 @@ impl Scratch {
 }
 
 fn stdout_of(command: &mut Command, program: &str, args: &[&str]) -> String {
+    trimmed_stdout(&succeeded(command, program, args))
+}
+
+fn trimmed_stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn succeeded(command: &mut Command, program: &str, args: &[&str]) -> Output {
     let out = command
         .output()
         .unwrap_or_else(|e| panic!("run {program} {args:?}: {e}"));
@@ -162,5 +219,5 @@ fn stdout_of(command: &mut Command, program: &str, args: &[&str]) -> String {
         "{program} {args:?} failed; stderr:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    out
 }
