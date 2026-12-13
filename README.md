@@ -3,9 +3,6 @@
 Name the git commit in a CLI's `--version` for every build but the
 release.
 
-**Status:** in development. Nothing is released yet, and the interface
-below is the plan rather than a description of working code.
-
 ## What it does
 
 A binary built from `main` and a binary from the last release both print
@@ -14,9 +11,9 @@ releases. So "rebuild from `main` to pick up the fix" is advice nobody can
 check, and a months-old binary looks the same as one built this morning.
 
 `build-commit` is a build-dependency that a CLI calls from its `build.rs`.
-It sets an environment variable the CLI hands to clap as its version
-string. The bare crate version means the release, and every other build
-names its commit:
+It sets an environment variable that the CLI passes to clap (or prints
+directly) as its version string. The bare crate version means the release,
+and every other build names its commit:
 
 | Built from | `--version` prints |
 |---|---|
@@ -28,47 +25,101 @@ names its commit:
 
 The build script runs git only in the crate's own checkout (with the
 location variables a git hook exports cleared), and it re-runs when a
-commit, a tag, a branch switch, or an edit to one of the crate's sources
-could change the answer.
+commit, a tag, a branch switch, the index, or an edit to one of the
+crate's sources could change the answer.
 
 This is the `build.rs` recipe that four of my repositories copied by hand
 and fixed over six rounds of review, moved into one crate so that a fix is
 a version bump instead of a port.
 
-## Planned usage
+## Usage
 
-In `Cargo.toml`:
+1. Add `build-commit` as a build-dependency in `Cargo.toml`:
 
-```toml
-[build-dependencies]
-build-commit = "0.1"
-```
+   ```toml
+   [build-dependencies]
+   build-commit = "0.1"
+   ```
 
-In `build.rs`, list every input to the build, since an edit to one of
-them is what makes a build at the release tag print `-dirty`:
+2. Call `build_commit::emit` from `build.rs`, listing every file and
+   directory the binary is built from:
 
-```rust
-fn main() {
-    build_commit::emit(&build_commit::Options {
-        sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"],
-        repo_root: ".",
-        env_name: "CRATE_VERSION_WITH_BUILD",
-    });
-}
-```
+   ```rust
+   fn main() {
+       build_commit::emit(&build_commit::Options {
+           sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"],
+           repo_root: ".",
+           env_name: "CRATE_VERSION_WITH_BUILD",
+       });
+   }
+   ```
 
-With clap derive:
+3. Hand that environment variable to clap:
 
-```rust
-#[command(version = env!("CRATE_VERSION_WITH_BUILD"))]
-```
+   ```rust
+   #[command(version = env!("CRATE_VERSION_WITH_BUILD"))]
+   ```
 
-A workspace member sets `repo_root` to the workspace root (`../..` for a
-crate under `crates/<name>/`).
+   If the package builds more than one binary, set `version = env!(...)`
+   on every binary's CLI; otherwise the extra binaries print clap's bare
+   `CARGO_PKG_VERSION`.
+
+### Workspace members
+
+Set `repo_root` to the workspace root relative to the member crate's
+directory (`".."` for `<member>/`, `"../.."` for `crates/<member>/`).
+Paths in `sources` stay relative to the member crate's directory, so
+include workspace-level inputs with relative paths (for example,
+`"../../Cargo.toml"`, `"../../Cargo.lock"`, and `"../../.gitignore"`,
+plus any sibling crates' `src` directories the binary compiles).
+
+### Choosing `sources`
+
+List every input that affects the built binary: `Cargo.toml`,
+`Cargo.lock`, `build.rs`, `src`, `.gitignore`, and any extra directories
+or files embedded with `include_str!` or `include_bytes!` (such as
+`assets`). An edit to a listed source is what turns a build at the
+release tag into `-dirty`.
+
+Each entry in `sources` is passed to git as a literal path, not a glob.
+An empty `sources` slice or an empty `repo_root` panics during the build
+script. A source path that does not exist when `build.rs` runs is not
+watched (cargo re-runs a build script on every build for a missing
+`rerun-if-changed` path).
+
+### Verifying a release
+
+In your release workflow, run the built binary with `--version` on each
+target that can execute it and assert that it prints the bare
+`CARGO_PKG_VERSION` with no commit suffix. That checks the whole wiring
+end to end on the tagged commit.
+
+## Limits
+
+- **Packaged copies are always bare.** Any tree carrying cargo's
+  `.cargo_vcs_info.json` prints the bare version, even if `cargo package`
+  ran on an untagged commit.
+- **`cargo install --git` branch installs depend on cargo's cache.**
+  `--tag v<version>` reads the tag from cargo's local `origin` mirror and
+  prints bare; a branch install at the tagged commit prints bare only if
+  cargo's cache already holds that tag. Promise bare only for `--tag`.
+- **No branch named `tags/v<version>`.** Cargo stores fetched tags under
+  `refs/remotes/<remote>/tags/v<version>`, which collides with a branch of
+  that name.
+- **Changes outside watched paths.** `chmod` without `git add` and ignore
+  rules in `core.excludesFile` do not change any watched path, so `-dirty`
+  can lag until the next source edit or commit.
+- **Recovery from `(commit unknown)`.** A tree built before `git init`, or
+  a checkout git refused until `safe.directory` is added, stays
+  `(commit unknown)` until the next source edit or commit (or a `PATH`
+  change when git was missing).
+- **Rebuild cost.** Watching `sources` and the git index means a source
+  edit or `git add` re-runs `build.rs`, and cargo then recompiles the
+  package's targets even if the version string did not change.
 
 ## Agent skill
 
-[![skills.sh](https://skills.sh/b/padamson/build-commit)](https://skills.sh/padamson/build-commit)
+[![skills.sh](https://skills.sh/b/padamson/build-commit)](https://skills.sh/b/padamson/build-commit)
 
 ```bash
 npx skills add padamson/build-commit
@@ -78,8 +129,6 @@ Works with [Claude Code](https://claude.ai/code),
 [Codex](https://openai.com/codex/), [Cursor](https://cursor.com), and any
 other [compatible agent](https://agentskills.io/clients). The install copies
 the skill into your repo and records its source in `skills-lock.json`.
-
-The skill is hidden from installers until the first release.
 
 ## Development
 

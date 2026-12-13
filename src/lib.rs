@@ -3,7 +3,15 @@
 //!
 //! Called from a build script, [`emit`] sets an environment variable to
 //! the crate's version, bare for the release and followed by the commit
-//! for any other build, for the binary to print as its version.
+//! for any other build, for the binary to print as its version:
+//!
+//! | Built from | Value |
+//! |---|---|
+//! | Packaged copy (`.cargo_vcs_info.json` present) | `0.1.0` |
+//! | Clean checkout at `v0.1.0`, or `cargo install --git <url> --tag v0.1.0` | `0.1.0` |
+//! | Clean checkout at any other commit | `0.1.0 (abc1234)` |
+//! | Checkout whose `sources` differ from `HEAD` | `0.1.0 (abc1234-dirty)` |
+//! | No `.git` at `repo_root`, or git cannot read it | `0.1.0 (commit unknown)` |
 
 mod build_id;
 mod git_location;
@@ -41,6 +49,11 @@ pub struct Options<'a> {
 ///     env_name: "CRATE_VERSION_WITH_BUILD",
 /// });
 /// ```
+///
+/// # Panics
+///
+/// Panics if `CARGO_PKG_VERSION` is not set in the environment, if
+/// [`Options::repo_root`] is empty, or if [`Options::sources`] is empty.
 pub fn emit(options: &Options) {
     // The calling crate's version, which cargo sets for its build script.
     // `env!` here would be build-commit's own.
