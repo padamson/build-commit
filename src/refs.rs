@@ -70,17 +70,32 @@ pub(crate) fn ref_watches(resolved: &[&str], exists: impl Fn(&str) -> bool) -> O
     Some(watch)
 }
 
+/// Validate `repo_root`, returning `None` when empty.
+pub(crate) fn repo_root(repo_root: &str) -> Option<&str> {
+    (!repo_root.is_empty()).then_some(repo_root)
+}
+
+/// `path` under `repo_root`, relative to the crate's directory.
+pub(crate) fn under_root(repo_root: &str, path: &str) -> String {
+    match repo_root.trim_end_matches(['/', '\\']) {
+        "." => path.to_string(),
+        "" => format!("/{path}"),
+        root => format!("{root}/{path}"),
+    }
+}
+
 /// The paths to re-run on when git did not answer [`ref_query`], named
 /// without it: HEAD for the next checkout, and the places a commit or a
 /// tag is written, so a build git refused names its commit once git reads
 /// the checkout and the next commit lands. In a linked worktree `.git` is
 /// a file naming the worktree's directory, and only that file can be named.
-pub(crate) fn unread_watches(exists: impl Fn(&str) -> bool) -> Vec<String> {
-    if !exists(".git/HEAD") {
-        return vec![".git".to_string()];
+pub(crate) fn unread_watches(repo_root: &str, exists: impl Fn(&str) -> bool) -> Vec<String> {
+    let git_dir = under_root(repo_root, ".git");
+    if !exists(&format!("{git_dir}/HEAD")) {
+        return vec![git_dir];
     }
     REF_PATHS
-        .map(|path| format!(".git/{path}"))
+        .map(|path| format!("{git_dir}/{path}"))
         .into_iter()
         .filter(|path| exists(path))
         .collect()
@@ -266,6 +281,24 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_repo_root_is_refused() {
+        assert_eq!(repo_root(""), None);
+        assert_eq!(repo_root("../.."), Some("../.."));
+    }
+
+    #[test]
+    fn under_root_joins_paths_relative_to_the_crate() {
+        assert_eq!(under_root(".", ".git"), ".git");
+        assert_eq!(under_root("./", ".git"), ".git");
+        assert_eq!(under_root(".\\", ".git"), ".git");
+        assert_eq!(under_root("..", ".git"), "../.git");
+        assert_eq!(under_root("../", ".git/HEAD"), "../.git/HEAD");
+        assert_eq!(under_root("..\\", ".git"), "../.git");
+        assert_eq!(under_root("../..", ".cargo-ok"), "../../.cargo-ok");
+        assert_eq!(under_root("/", ".git"), "/.git");
+    }
+
+    #[test]
     fn a_checkout_git_refused_watches_where_a_commit_is_written() {
         let existing = [
             ".git/HEAD",
@@ -273,21 +306,41 @@ mod tests {
             ".git/refs/heads",
             ".git/refs/tags",
         ];
-        assert_eq!(unread_watches(|path| existing.contains(&path)), existing);
+        assert_eq!(
+            unread_watches(".", |path| existing.contains(&path)),
+            existing
+        );
     }
 
     #[test]
     fn a_reftable_checkout_git_refused_watches_its_stack() {
         let existing = [".git/HEAD", ".git/reftable"];
         assert_eq!(
-            unread_watches(|path| existing.contains(&path)),
+            unread_watches(".", |path| existing.contains(&path)),
             [".git/HEAD", ".git/reftable"]
         );
     }
 
     #[test]
     fn a_worktree_git_refused_watches_its_dot_git_file() {
-        assert_eq!(unread_watches(|path| path == ".git"), [".git"]);
+        assert_eq!(unread_watches(".", |path| path == ".git"), [".git"]);
+    }
+
+    #[test]
+    fn a_workspace_member_git_refused_watches_under_repo_root() {
+        let existing = ["../../.git/HEAD", "../../.git/refs/heads"];
+        assert_eq!(
+            unread_watches("../..", |path| existing.contains(&path)),
+            existing
+        );
+    }
+
+    #[test]
+    fn a_workspace_member_worktree_git_refused_watches_its_dot_git_file() {
+        assert_eq!(
+            unread_watches("../..", |path| path == "../../.git"),
+            ["../../.git"]
+        );
     }
 
     #[test]

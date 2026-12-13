@@ -21,6 +21,9 @@ pub struct Options<'a> {
     /// crate's directory. Each is a path, not a pattern, and one that does
     /// not exist when the build script runs is not watched.
     pub sources: &'a [&'a str],
+    /// The repository root, relative to the crate's directory (`"."` for a
+    /// crate at the repository root, `"../.."` for one under `crates/<name>/`).
+    pub repo_root: &'a str,
     /// The environment variable the build id is set in, read by the
     /// binary with `env!`.
     pub env_name: &'a str,
@@ -34,6 +37,7 @@ pub struct Options<'a> {
 /// ```no_run
 /// build_commit::emit(&build_commit::Options {
 ///     sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"],
+///     repo_root: ".",
 ///     env_name: "CRATE_VERSION_WITH_BUILD",
 /// });
 /// ```
@@ -42,6 +46,10 @@ pub fn emit(options: &Options) {
     // `env!` here would be build-commit's own.
     let version = std::env::var("CARGO_PKG_VERSION")
         .expect("cargo sets CARGO_PKG_VERSION for a build script");
+
+    let repo_root = refs::repo_root(options.repo_root).expect(
+        "build_commit::Options::repo_root is empty; pass \".\" for a crate at the repository root",
+    );
 
     let status_query = build_id::status_query(options.sources).expect(
         "build_commit::Options::sources is empty; list the files and directories the binary is built from",
@@ -60,8 +68,11 @@ pub fn emit(options: &Options) {
     // run from anywhere else walks up to whatever repository is around it,
     // a project that vendors the crate or a home directory under git, and
     // names that one's HEAD. It walks up past a `.git` that is not a
-    // repository too, which `--show-cdup` shows by naming the way up.
-    if !exists(".git") || git(["rev-parse", "--show-cdup"]).is_ok_and(|up| !up.is_empty()) {
+    // repository too, which `--show-cdup` at `repo_root` shows by naming the
+    // way up.
+    if !exists(&refs::under_root(repo_root, ".git"))
+        || git(["-C", repo_root, "rev-parse", "--show-cdup"]).is_ok_and(|up| !up.is_empty())
+    {
         // Only the sources: with no watch, cargo re-runs the script on a
         // change to any file in the package. The first edit to one after a
         // `git init` looks again.
@@ -72,7 +83,7 @@ pub fn emit(options: &Options) {
 
     // Ahead of everything that can fail: a build that could not read git
     // has to run again once it can, to name its commit.
-    watch_refs(&version);
+    watch_refs(&version, repo_root);
     watch_sources(options.sources);
 
     let sha = match git(["rev-parse", "--short", "HEAD"]) {
@@ -112,7 +123,7 @@ pub fn emit(options: &Options) {
         ));
         String::new()
     });
-    let origin = local_origin_refs();
+    let origin = local_origin_refs(repo_root);
     let origin_refs = origin
         .as_ref()
         .map(|(head, listing)| build_id::refs_at(listing, head))
@@ -145,7 +156,7 @@ fn warn(message: &str) {
 /// release tag, a repack, the index. Which paths stand for those is
 /// `refs::ref_watches`'s decision, or `refs::unread_watches`'s when git
 /// does not answer.
-fn watch_refs(version: &str) {
+fn watch_refs(version: &str, repo_root: &str) {
     // `Err` on a detached HEAD, where a commit rewrites HEAD itself.
     let branch = git(["symbolic-ref", "-q", "HEAD"]).ok();
     let resolved = git(refs::ref_query(version, branch.as_deref())).unwrap_or_default();
@@ -157,7 +168,7 @@ fn watch_refs(version: &str) {
         // named without git tries again when git may have appeared and at
         // the next checkout or commit, without re-running on every build.
         None => {
-            rerun_if_changed(refs::unread_watches(exists));
+            rerun_if_changed(refs::unread_watches(repo_root, exists));
             println!("cargo:rerun-if-env-changed=PATH");
         }
     }
@@ -172,8 +183,8 @@ fn watch_sources(sources: &[&str]) {
 /// its own copy on this machine, which holds the tag it was asked for; the
 /// checkout does not. `None` anywhere else, where `origin` may be a network
 /// call away.
-fn local_origin_refs() -> Option<(String, String)> {
-    if !exists(".cargo-ok") {
+fn local_origin_refs(repo_root: &str) -> Option<(String, String)> {
+    if !exists(&refs::under_root(repo_root, ".cargo-ok")) {
         return None;
     }
     let head = git(["rev-parse", "HEAD"]).ok()?;

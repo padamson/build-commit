@@ -388,3 +388,78 @@ fn a_cargo_git_checkout_refuses_a_non_local_origin() {
         format!("{VERSION} ({})", scratch.short_head())
     );
 }
+
+#[test]
+fn a_workspace_member_prints_its_commit() {
+    let ws = Scratch::workspace_member();
+
+    assert_eq!(ws.id(), format!("{VERSION} ({})", ws.short_head()));
+}
+
+#[test]
+fn a_workspace_member_prints_the_bare_version_at_the_release_tag() {
+    let ws = Scratch::workspace_member();
+    ws.id();
+
+    ws.git(&["tag", &format!("v{VERSION}")]);
+
+    assert_eq!(ws.id(), VERSION);
+}
+
+#[test]
+fn a_workspace_member_marks_an_edit_in_the_workspace_root_dirty() {
+    let ws = Scratch::workspace_member();
+    ws.id();
+
+    let manifest = ws.repo.join("Cargo.toml");
+    let current = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, format!("{current}\n# edited\n")).unwrap();
+
+    assert_eq!(ws.id(), format!("{VERSION} ({}-dirty)", ws.short_head()));
+}
+
+// In a workspace checked out by `cargo install --git --tag`, `.cargo-ok` sits
+// at the checkout root (`repo_root`), not in each member crate.
+#[test]
+fn a_workspace_member_in_a_cargo_git_checkout_reads_the_release_tag_from_origin() {
+    let origin = Scratch::workspace_member();
+    origin.git(&["tag", "-a", &format!("v{VERSION}"), "-m", "release"]);
+    let checkout = Scratch::cloned_without_tags_at(&origin.repo, "crates/cli");
+    assert_eq!(
+        checkout.git(&["tag"]),
+        "",
+        "precondition: the checkout has no local tags"
+    );
+    std::fs::write(checkout.repo.join(".cargo-ok"), "").unwrap();
+
+    assert_eq!(checkout.id(), VERSION);
+}
+
+#[test]
+fn a_workspace_member_with_a_non_repository_dot_git_at_repo_root_says_commit_unknown() {
+    let ws = Scratch::new_workspace("outer/ws");
+    ws.commit_outer();
+    std::fs::create_dir(ws.repo.join(".git")).unwrap();
+
+    assert_eq!(ws.id(), format!("{VERSION} (commit unknown)"));
+}
+
+#[test]
+fn a_workspace_member_git_refused_names_the_commit_after_the_next_one() {
+    let ws = Scratch::workspace_member();
+    assert_eq!(
+        ws.id_with(REFUSED),
+        format!("{VERSION} (commit unknown)"),
+        "precondition: git refused the first build"
+    );
+
+    ws.git(&[
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "the next commit",
+    ]);
+
+    assert_eq!(ws.id(), format!("{VERSION} ({})", ws.short_head()));
+}

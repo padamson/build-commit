@@ -27,6 +27,20 @@ pub const MAIN_RS: &str =
 const BUILD_RS: &str = r#"fn main() {
     build_commit::emit(&build_commit::Options {
         sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore", ".cargo/config.toml"],
+        repo_root: ".",
+        env_name: "CRATE_VERSION_WITH_BUILD",
+    });
+    use std::io::Write;
+    let log = std::env::var_os("SCRATCH_RUN_LOG").expect("the fixture sets SCRATCH_RUN_LOG");
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+    writeln!(log, "ran").unwrap();
+}
+"#;
+
+const WORKSPACE_MEMBER_BUILD_RS: &str = r#"fn main() {
+    build_commit::emit(&build_commit::Options {
+        sources: &["../../Cargo.toml", "../../Cargo.lock", "../../.gitignore", "Cargo.toml", "build.rs", "src"],
+        repo_root: "../..",
         env_name: "CRATE_VERSION_WITH_BUILD",
     });
     use std::io::Write;
@@ -43,6 +57,7 @@ const BUILD_RS: &str = r#"fn main() {
 pub struct Scratch {
     _tmp: TempDir,
     pub root: PathBuf,
+    pub repo: PathBuf,
     pub dir: PathBuf,
 }
 
@@ -73,9 +88,55 @@ impl Scratch {
         let scratch = Self {
             _tmp: tmp,
             root,
+            repo: dir.clone(),
             dir,
         };
         scratch.cargo(&["generate-lockfile", "--offline"], &[]);
+        scratch
+    }
+
+    /// A workspace at `subdir` with a member crate at `<subdir>/crates/cli`,
+    /// not yet in git.
+    pub fn new_workspace(subdir: &str) -> Self {
+        let tmp = tempfile::tempdir().expect("a temporary directory");
+        let root = tmp.path().to_path_buf();
+        let repo = root.join(subdir);
+        let dir = repo.join("crates/cli");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR"));
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/cli\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"scratch\"\nversion = \"{VERSION}\"\nedition = \"2024\"\n\n\
+                 [build-dependencies]\nbuild-commit = {{ path = '{}' }}\n",
+                ours.display()
+            ),
+        )
+        .unwrap();
+        fs::write(dir.join("build.rs"), WORKSPACE_MEMBER_BUILD_RS).unwrap();
+        fs::write(dir.join("src/main.rs"), MAIN_RS).unwrap();
+        fs::write(repo.join(".gitignore"), "/target\n").unwrap();
+        fs::write(root.join("gitconfig"), "").unwrap();
+        let scratch = Self {
+            _tmp: tmp,
+            root,
+            repo,
+            dir,
+        };
+        scratch.cargo(&["generate-lockfile", "--offline"], &[]);
+        scratch
+    }
+
+    /// A workspace member at `ws/crates/cli`, with the workspace committed in git.
+    pub fn workspace_member() -> Self {
+        let scratch = Self::new_workspace("ws");
+        scratch.git_in(&scratch.repo, &["init", "--quiet"]);
+        scratch.commit_all();
         scratch
     }
 
@@ -89,14 +150,21 @@ impl Scratch {
 
     /// A consumer cloned from `origin` with no local tags, matching what
     /// `cargo install --git --tag` checks out from cargo's local copy.
-    pub fn cloned_without_tags(origin: &Path) -> Self {
+    /// `member` is `""` for a root crate or `"crates/cli"` for a workspace member.
+    pub fn cloned_without_tags_at(origin: &Path, member: &str) -> Self {
         let tmp = tempfile::tempdir().expect("a temporary directory");
         let root = tmp.path().to_path_buf();
-        let dir = root.join("checkout");
+        let repo = root.join("checkout");
+        let dir = if member.is_empty() {
+            repo.clone()
+        } else {
+            repo.join(member)
+        };
         fs::write(root.join("gitconfig"), "").unwrap();
         let scratch = Self {
             _tmp: tmp,
             root,
+            repo,
             dir,
         };
         scratch.git_in(
@@ -106,14 +174,18 @@ impl Scratch {
                 "--quiet",
                 "--no-tags",
                 origin.to_str().expect("UTF-8 temp path"),
-                scratch.dir.to_str().expect("UTF-8 temp path"),
+                scratch.repo.to_str().expect("UTF-8 temp path"),
             ],
         );
         scratch
     }
 
+    pub fn cloned_without_tags(origin: &Path) -> Self {
+        Self::cloned_without_tags_at(origin, "")
+    }
+
     pub fn commit_all(&self) {
-        self.commit_all_in(&self.dir);
+        self.commit_all_in(&self.repo);
     }
 
     fn commit_all_in(&self, dir: &Path) {
@@ -121,11 +193,11 @@ impl Scratch {
         self.git_in(dir, &["commit", "--quiet", "--message", "a commit"]);
     }
 
-    /// Make the directory around the consumer a repository with the
-    /// consumer committed in it. For a consumer made with
-    /// `Scratch::new("<outer>/<name>")`.
+    /// Make the directory around the consumer (or workspace) a repository with
+    /// it committed in it. For a consumer made with `Scratch::new("<outer>/<name>")`
+    /// or `Scratch::new_workspace("<outer>/<ws>")`.
     pub fn commit_outer(&self) {
-        let outer = self.dir.parent().expect("a directory around the consumer");
+        let outer = self.repo.parent().expect("a directory around the repo");
         assert_ne!(
             outer, self.root,
             "the consumer needs a directory of its own around it"
