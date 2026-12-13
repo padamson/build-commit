@@ -2,7 +2,7 @@ name: Security & Quality
 
 # The jobs are shared workflows in padamson/rust-ci-workflows. Each check
 # reports as `<job id here> / <job name there>`, the names branch
-# protection requires (`scripts/github-settings.sh`).
+# protection requires.
 #
 # A job only this repo needs goes here beside the calls. If one ever needs
 # a tool built from a git branch (a fork, or a producer's `main` you are
