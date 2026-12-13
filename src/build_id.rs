@@ -2,6 +2,9 @@
 
 /// Where the build's source came from, as far as git can tell.
 pub(crate) enum Source<'a> {
+    /// A packaged copy (crates.io, an unpacked `.crate`), which carries
+    /// cargo's `.cargo_vcs_info.json`.
+    Packaged,
     /// No commit to name: a source tree without git of its own (a ZIP
     /// download, a crate inside another repository), or a checkout git
     /// could not read.
@@ -19,6 +22,7 @@ pub(crate) enum Source<'a> {
 /// commit for anything else.
 pub(crate) fn build_id(version: &str, source: &Source) -> String {
     match source {
+        Source::Packaged => version.to_string(),
         Source::Unknown => format!("{version} (commit unknown)"),
         Source::Commit {
             sha, dirty: true, ..
@@ -83,6 +87,34 @@ pub(crate) fn release_tag(version: &str) -> String {
     format!("refs/tags/v{version}")
 }
 
+/// The `git ls-remote` arguments for reading `origin`'s refs in cargo's
+/// local checkout (`.cargo-ok`): restricted to the `file` transport so a
+/// non-local `origin` never touches the network, with `--` before `url` so
+/// a URL starting with `-` is never parsed as an option.
+pub(crate) fn origin_refs_query(url: &str) -> [&str; 7] {
+    [
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "protocol.file.allow=always",
+        "ls-remote",
+        "--",
+        url,
+    ]
+}
+
+/// The names of the refs that a `git ls-remote` `listing` shows pointing at
+/// `head`, a full object id. An annotated tag points at it through the
+/// `^{}` line that peels it.
+pub(crate) fn refs_at<'a>(listing: &'a str, head: &str) -> Vec<&'a str> {
+    listing
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(id, _)| *id == head)
+        .map(|(_, name)| name.strip_suffix("^{}").unwrap_or(name))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +129,11 @@ mod tests {
                 refs,
             },
         )
+    }
+
+    #[test]
+    fn a_packaged_copy_prints_the_bare_version() {
+        assert_eq!(build_id("0.1.0", &Source::Packaged), "0.1.0");
     }
 
     #[test]
@@ -206,5 +243,52 @@ mod tests {
     #[test]
     fn no_sources_ask_for_no_status() {
         assert_eq!(status_query(&[]), None);
+    }
+
+    #[test]
+    fn refs_at_returns_only_refs_pointing_at_head() {
+        let head = "1111111111111111111111111111111111111111";
+        let other = "2222222222222222222222222222222222222222";
+        let listing = format!(
+            "\n\
+             not a tab-separated ref line\n\
+             {head}\tHEAD\n\
+             {other}\trefs/heads/main\n\
+             {head}\trefs/remotes/origin/tags/v0.1.0\n\
+             {other}\trefs/tags/v0.0.9\n"
+        );
+
+        assert_eq!(
+            refs_at(&listing, head),
+            ["HEAD", "refs/remotes/origin/tags/v0.1.0"]
+        );
+    }
+
+    #[test]
+    fn refs_at_peels_an_annotated_tag() {
+        let tag_obj = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let head = "1111111111111111111111111111111111111111";
+        let listing = format!(
+            "{tag_obj}\trefs/tags/v0.1.0\n\
+             {head}\trefs/tags/v0.1.0^{{}}\n"
+        );
+
+        assert_eq!(refs_at(&listing, head), ["refs/tags/v0.1.0"]);
+    }
+
+    #[test]
+    fn the_origin_refs_query_allows_only_the_file_protocol_and_separates_the_url() {
+        assert_eq!(
+            origin_refs_query("--upload-pack=evil"),
+            [
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "protocol.file.allow=always",
+                "ls-remote",
+                "--",
+                "--upload-pack=evil",
+            ]
+        );
     }
 }

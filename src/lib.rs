@@ -47,6 +47,15 @@ pub fn emit(options: &Options) {
         "build_commit::Options::sources is empty; list the files and directories the binary is built from",
     );
 
+    // A packaged copy (crates.io, an unpacked `.crate`) carries cargo's
+    // `.cargo_vcs_info.json`. Check it before `.git` so a packaged copy
+    // unpacked inside another repository still prints the bare version.
+    if exists(".cargo_vcs_info.json") {
+        rerun_if_changed([".cargo_vcs_info.json"]);
+        set(options.env_name, &version, &Source::Packaged);
+        return;
+    }
+
     // Only the crate's own checkout (`.git` is a file in a worktree): git
     // run from anywhere else walks up to whatever repository is around it,
     // a project that vendors the crate or a home directory under git, and
@@ -103,7 +112,12 @@ pub fn emit(options: &Options) {
         ));
         String::new()
     });
-    let refs: Vec<&str> = tags.lines().collect();
+    let origin = local_origin_refs();
+    let origin_refs = origin
+        .as_ref()
+        .map(|(head, listing)| build_id::refs_at(listing, head))
+        .unwrap_or_default();
+    let refs: Vec<&str> = tags.lines().chain(origin_refs).collect();
 
     set(
         options.env_name,
@@ -151,6 +165,21 @@ fn watch_refs(version: &str) {
 
 fn watch_sources(sources: &[&str]) {
     rerun_if_changed(refs::source_watches(sources, exists));
+}
+
+/// The full `HEAD` commit and `git ls-remote` output of `origin`, in cargo's
+/// checkout of a git dependency (marked by `.cargo-ok`). cargo clones it from
+/// its own copy on this machine, which holds the tag it was asked for; the
+/// checkout does not. `None` anywhere else, where `origin` may be a network
+/// call away.
+fn local_origin_refs() -> Option<(String, String)> {
+    if !exists(".cargo-ok") {
+        return None;
+    }
+    let head = git(["rev-parse", "HEAD"]).ok()?;
+    let url = git(["remote", "get-url", "origin"]).ok()?;
+    let listing = git(build_id::origin_refs_query(&url)).ok()?;
+    Some((head, listing))
 }
 
 /// Whether `path`, relative to the crate's directory, exists.

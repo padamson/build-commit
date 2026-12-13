@@ -87,6 +87,31 @@ impl Scratch {
         scratch
     }
 
+    /// A consumer cloned from `origin` with no local tags, matching what
+    /// `cargo install --git --tag` checks out from cargo's local copy.
+    pub fn cloned_without_tags(origin: &Path) -> Self {
+        let tmp = tempfile::tempdir().expect("a temporary directory");
+        let root = tmp.path().to_path_buf();
+        let dir = root.join("checkout");
+        fs::write(root.join("gitconfig"), "").unwrap();
+        let scratch = Self {
+            _tmp: tmp,
+            root,
+            dir,
+        };
+        scratch.git_in(
+            &scratch.root,
+            &[
+                "clone",
+                "--quiet",
+                "--no-tags",
+                origin.to_str().expect("UTF-8 temp path"),
+                scratch.dir.to_str().expect("UTF-8 temp path"),
+            ],
+        );
+        scratch
+    }
+
     pub fn commit_all(&self) {
         self.commit_all_in(&self.dir);
     }

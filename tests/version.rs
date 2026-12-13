@@ -290,3 +290,101 @@ fn the_dirty_mark_goes_when_a_staged_edit_is_unstaged() {
 
     assert_eq!(scratch.id(), format!("{VERSION} ({sha})"));
 }
+
+#[test]
+fn a_packaged_copy_inside_another_repository_prints_the_bare_version() {
+    let scratch = Scratch::new("outer/inner");
+    scratch.commit_outer();
+    std::fs::write(scratch.dir.join(".cargo_vcs_info.json"), "{}\n").unwrap();
+
+    assert_eq!(scratch.id(), VERSION);
+}
+
+// With no watch at all, cargo re-runs the script on any file in the package.
+#[test]
+fn an_untouched_packaged_copy_does_not_run_the_build_script_again() {
+    let scratch = Scratch::new("crate");
+    std::fs::write(scratch.dir.join(".cargo_vcs_info.json"), "{}\n").unwrap();
+    scratch.id();
+    assert_eq!(
+        scratch.script_runs(),
+        1,
+        "precondition: the first build ran it"
+    );
+
+    std::fs::write(scratch.dir.join("notes.txt"), "").unwrap();
+    scratch.id();
+
+    assert_eq!(scratch.script_runs(), 1);
+}
+
+// `cargo install --git <url> --tag v<version>` checks out with no local tags,
+// marks the checkout with `.cargo-ok`, and keeps the tag in its local `origin`.
+#[test]
+fn a_cargo_git_checkout_reads_the_release_tag_from_origin() {
+    let origin = Scratch::committed();
+    origin.git(&["tag", "-a", &format!("v{VERSION}"), "-m", "release"]);
+    let checkout = Scratch::cloned_without_tags(&origin.dir);
+    assert_eq!(
+        checkout.git(&["tag"]),
+        "",
+        "precondition: the checkout has no local tags"
+    );
+    std::fs::write(checkout.dir.join(".cargo-ok"), "").unwrap();
+
+    assert_eq!(checkout.id(), VERSION);
+}
+
+// Without `.cargo-ok`, `origin` may be across the network, so the script must
+// not ask it for tags.
+#[test]
+fn a_checkout_without_cargo_ok_does_not_read_origin_tags() {
+    let origin = Scratch::committed();
+    origin.git(&["tag", "-a", &format!("v{VERSION}"), "-m", "release"]);
+    let checkout = Scratch::cloned_without_tags(&origin.dir);
+    assert_eq!(
+        checkout.git(&["tag"]),
+        "",
+        "precondition: the checkout has no local tags"
+    );
+
+    assert_eq!(
+        checkout.id(),
+        format!("{VERSION} ({})", checkout.short_head())
+    );
+}
+
+// If cargo's local db is gone, `ls-remote` fails; the build must keep the sha
+// rather than failing the build or passing for the release.
+#[test]
+fn a_cargo_git_checkout_whose_origin_is_gone_prints_its_sha() {
+    let origin = Scratch::committed();
+    origin.git(&["tag", "-a", &format!("v{VERSION}"), "-m", "release"]);
+    let checkout = Scratch::cloned_without_tags(&origin.dir);
+    std::fs::write(checkout.dir.join(".cargo-ok"), "").unwrap();
+    drop(origin);
+
+    assert_eq!(
+        checkout.id(),
+        format!("{VERSION} ({})", checkout.short_head())
+    );
+}
+
+// Even with `.cargo-ok` present, a non-local `origin` must be refused by git's
+// protocol restriction rather than reaching over the network.
+#[test]
+fn a_cargo_git_checkout_refuses_a_non_local_origin() {
+    let scratch = Scratch::committed();
+    scratch.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/repo.git",
+    ]);
+    std::fs::write(scratch.dir.join(".cargo-ok"), "").unwrap();
+
+    assert_eq!(
+        scratch.id(),
+        format!("{VERSION} ({})", scratch.short_head())
+    );
+}
