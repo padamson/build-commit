@@ -22,11 +22,12 @@ pub const VERSION: &str = "3.1.4";
 pub const MAIN_RS: &str =
     "fn main() {\n    println!(\"{}\", env!(\"CRATE_VERSION_WITH_BUILD\"));\n}\n";
 
-// `.cargo/config.toml` is a source the fixture never writes. The log line
-// counts the script's runs, outside the crate so that git does not see it.
+// Lists only what `emit` does not add. `.cargo/config.toml` is a source the
+// fixture never writes. The log line counts the script's runs, outside the
+// crate so that git does not see it.
 const BUILD_RS: &str = r#"fn main() {
     build_commit::emit(&build_commit::Options {
-        sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore", ".cargo/config.toml"],
+        sources: &["assets", ".cargo/config.toml"],
         repo_root: ".",
         env_name: "CRATE_VERSION_WITH_BUILD",
     });
@@ -39,7 +40,7 @@ const BUILD_RS: &str = r#"fn main() {
 
 const WORKSPACE_MEMBER_BUILD_RS: &str = r#"fn main() {
     build_commit::emit(&build_commit::Options {
-        sources: &["../../Cargo.toml", "../../Cargo.lock", "../../.gitignore", "Cargo.toml", "build.rs", "src"],
+        sources: &[],
         repo_root: "../..",
         env_name: "CRATE_VERSION_WITH_BUILD",
     });
@@ -84,6 +85,8 @@ impl Scratch {
         fs::write(dir.join("build.rs"), BUILD_RS).unwrap();
         fs::write(dir.join("src/main.rs"), MAIN_RS).unwrap();
         fs::write(dir.join(".gitignore"), "/target\n").unwrap();
+        fs::create_dir(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets/notice.txt"), "a notice\n").unwrap();
         fs::write(root.join("gitconfig"), "").unwrap();
         let scratch = Self {
             _tmp: tmp,

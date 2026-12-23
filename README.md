@@ -38,16 +38,15 @@ a version bump instead of a port.
 
    ```toml
    [build-dependencies]
-   build-commit = "0.1"
+   build-commit = "0.1.1"
    ```
 
-2. Call `build_commit::emit` from `build.rs`, listing every file and
-   directory the binary is built from:
+2. Call `build_commit::emit` from `build.rs`:
 
    ```rust
    fn main() {
        build_commit::emit(&build_commit::Options {
-           sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"],
+           sources: &[],
            repo_root: ".",
            env_name: "CRATE_VERSION_WITH_BUILD",
        });
@@ -66,26 +65,33 @@ a version bump instead of a port.
 
 ### Workspace members
 
-Set `repo_root` to the workspace root relative to the member crate's
-directory (`".."` for `<member>/`, `"../.."` for `crates/<member>/`).
-Paths in `sources` stay relative to the member crate's directory, so
-include workspace-level inputs with relative paths (for example,
-`"../../Cargo.toml"`, `"../../Cargo.lock"`, and `"../../.gitignore"`,
-plus any sibling crates' `src` directories the binary compiles).
+Set `repo_root` to the root of the git repository, relative to the member
+crate's directory (`".."` for `<member>/`, `"../.."` for
+`crates/<member>/`). For a member that is a git submodule, that is the
+submodule's root, not the workspace's (with the workspace's, every build
+is `-dirty`, and a warning names the `repo_root` to set).
+Paths in `sources` stay relative to the member crate's directory. List any
+sibling crates the binary compiles (for example, `"../core/src"` and
+`"../core/Cargo.toml"`).
 
 ### Choosing `sources`
 
-List every input that affects the built binary: `Cargo.toml`,
-`Cargo.lock`, `build.rs`, `src`, `.gitignore`, and any extra directories
-or files embedded with `include_str!` or `include_bytes!` (such as
-`assets`). An edit to a listed source is what turns a build at the
-release tag into `-dirty`.
+`emit` already counts these as sources:
+
+- in the crate's directory: `Cargo.toml`, `Cargo.lock`, `build.rs`, `src`,
+  and `.gitignore`
+- at `repo_root`: `Cargo.toml`, `Cargo.lock`, and `.gitignore`
+
+List anything else that affects the built binary, such as an `assets`
+directory embedded with `include_str!` or `include_bytes!`, or a
+`Cargo.lock` that is in neither place because the workspace root is a
+subdirectory of the repository. An edit to a source is what turns a build
+at the release tag into `-dirty`, and nothing reports one you left out.
 
 Each entry in `sources` is passed to git as a literal path, not a glob.
-An empty `sources` slice or an empty `repo_root` panics during the build
-script. A source path that does not exist when `build.rs` runs is not
-watched (cargo re-runs a build script on every build for a missing
-`rerun-if-changed` path).
+An empty `repo_root` panics during the build script. A source path that
+does not exist when `build.rs` runs is not watched (cargo re-runs a build
+script on every build for a missing `rerun-if-changed` path).
 
 ### Verifying a release
 
@@ -113,7 +119,14 @@ end to end on the tagged commit.
   a checkout git refused until `safe.directory` is added, stays
   `(commit unknown)` until the next source edit or commit (or a `PATH`
   change when git was missing).
-- **Rebuild cost.** Watching `sources` and the git index means a source
+- **`Cargo.lock` has to be committed or ignored.** cargo writes one before
+  the build script runs, so in a repository that does neither, every build
+  is `-dirty`.
+- **The repository root's manifest always counts.** For a crate in a
+  subdirectory with a workspace of its own, an edit to the root's
+  `Cargo.toml` or `Cargo.lock` marks the build `-dirty` even though cargo
+  does not read either.
+- **Rebuild cost.** Watching the sources and the git index means a source
   edit or `git add` re-runs `build.rs`, and cargo then recompiles the
   package's targets even if the version string did not change.
 

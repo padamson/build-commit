@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- `emit` adds the standard build inputs to `Options::sources` itself: `Cargo.toml`, `Cargo.lock`, `build.rs`, `src`, and `.gitignore` in the crate's directory, and `Cargo.toml`, `Cargo.lock`, and `.gitignore` at `repo_root`. Require `"0.1.1"`, then list only a crate's other inputs, or pass `&[]` (which used to panic). An existing list that names the standard ones still works, but one that left some out can now print `-dirty` where it did not before (a `Cargo.lock` that is neither committed nor ignored does so on every build).
+- A crate in a git repository of its own, such as a submodule, whose `repo_root` names the repository around it now prints `-dirty` on every build, and a warning names the `repo_root` to set.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

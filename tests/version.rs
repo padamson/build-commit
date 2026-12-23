@@ -110,6 +110,20 @@ fn a_new_file_among_the_sources_marks_the_build_dirty() {
     );
 }
 
+// A source the consumer lists, beside the ones `emit` adds.
+#[test]
+fn an_edit_to_a_listed_source_marks_the_build_dirty() {
+    let scratch = Scratch::committed();
+    scratch.id();
+
+    std::fs::write(scratch.dir.join("assets/notice.txt"), "edited\n").unwrap();
+
+    assert_eq!(
+        scratch.id(),
+        format!("{VERSION} ({}-dirty)", scratch.short_head())
+    );
+}
+
 #[test]
 fn a_new_file_outside_the_sources_leaves_the_build_clean() {
     let scratch = Scratch::committed();
@@ -418,6 +432,16 @@ fn a_workspace_member_marks_an_edit_in_the_workspace_root_dirty() {
     assert_eq!(ws.id(), format!("{VERSION} ({}-dirty)", ws.short_head()));
 }
 
+#[test]
+fn a_workspace_member_marks_an_edit_in_its_own_directory_dirty() {
+    let ws = Scratch::workspace_member();
+    ws.id();
+
+    std::fs::write(ws.dir.join("src/new.rs"), "").unwrap();
+
+    assert_eq!(ws.id(), format!("{VERSION} ({}-dirty)", ws.short_head()));
+}
+
 // In a workspace checked out by `cargo install --git --tag`, `.cargo-ok` sits
 // at the checkout root (`repo_root`), not in each member crate.
 #[test]
@@ -462,4 +486,32 @@ fn a_workspace_member_git_refused_names_the_commit_after_the_next_one() {
     ]);
 
     assert_eq!(ws.id(), format!("{VERSION} ({})", ws.short_head()));
+}
+
+// A submodule, or a clone inside the workspace. git runs in the crate's
+// directory and reads the inner repository, where the sources at the
+// workspace root are out of its reach, so every build is dirty.
+#[test]
+fn a_member_in_its_own_repository_warns_with_the_repo_root_to_set() {
+    let ws = Scratch::new_workspace("ws");
+    ws.git_in(&ws.repo, &["init", "--quiet"]);
+    ws.git(&["init", "--quiet"]);
+    ws.git(&["add", "--all"]);
+    ws.git(&["commit", "--quiet", "--message", "a commit"]);
+
+    let warnings = ws.build_warnings_with(&[]);
+
+    assert!(
+        warnings
+            .iter()
+            .any(|line| line.contains("set repo_root to \".\"")),
+        "a warning names the repo_root to set; got {warnings:#?}"
+    );
+}
+
+#[test]
+fn a_workspace_member_builds_without_a_warning() {
+    let ws = Scratch::workspace_member();
+
+    assert_eq!(ws.build_warnings_with(&[]), Vec::<String>::new());
 }

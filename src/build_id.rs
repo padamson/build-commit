@@ -38,12 +38,8 @@ pub(crate) fn build_id(version: &str, source: &Source) -> String {
 }
 
 /// The git arguments that list what differs from HEAD under `sources`,
-/// untracked files included. `None` for no sources, where git would list
-/// the whole repository.
-pub(crate) fn status_query(sources: &[&str]) -> Option<Vec<String>> {
-    if sources.is_empty() {
-        return None;
-    }
+/// untracked files included.
+pub(crate) fn status_query(sources: &[String]) -> Vec<String> {
     // `--no-optional-locks`: a build must not take the index lock from a
     // git command the user is running.
     let query = [
@@ -54,13 +50,11 @@ pub(crate) fn status_query(sources: &[&str]) -> Option<Vec<String>> {
         "--untracked-files=normal",
         "--",
     ];
-    Some(
-        query
-            .iter()
-            .chain(sources)
-            .map(|arg| arg.to_string())
-            .collect(),
-    )
+    query
+        .map(String::from)
+        .into_iter()
+        .chain(sources.iter().cloned())
+        .collect()
 }
 
 /// Whether `git status --porcelain` over the sources, `status`, says they
@@ -228,7 +222,7 @@ mod tests {
     // as a pattern, and match files the build script does not watch.
     #[test]
     fn the_status_query_reads_the_sources_literally() {
-        let query = status_query(&["src", "Cargo.toml"]).expect("a query for two sources");
+        let query = status_query(&["src", "Cargo.toml"].map(String::from));
 
         assert_eq!(
             query.first().map(String::as_str),
@@ -238,11 +232,6 @@ mod tests {
             query.ends_with(&["--", "src", "Cargo.toml"].map(String::from)),
             "the sources follow `--`; got {query:?}"
         );
-    }
-
-    #[test]
-    fn no_sources_ask_for_no_status() {
-        assert_eq!(status_query(&[]), None);
     }
 
     #[test]

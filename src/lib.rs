@@ -10,7 +10,7 @@
 //! | Packaged copy (`.cargo_vcs_info.json` present) | `0.1.0` |
 //! | Clean checkout at `v0.1.0`, or `cargo install --git <url> --tag v0.1.0` | `0.1.0` |
 //! | Clean checkout at any other commit | `0.1.0 (abc1234)` |
-//! | Checkout whose `sources` differ from `HEAD` | `0.1.0 (abc1234-dirty)` |
+//! | Checkout whose sources differ from `HEAD` | `0.1.0 (abc1234-dirty)` |
 //! | No `.git` at `repo_root`, or git cannot read it | `0.1.0 (commit unknown)` |
 
 mod build_id;
@@ -25,9 +25,15 @@ use build_id::Source;
 
 /// What [`emit`] needs from the calling build script.
 pub struct Options<'a> {
-    /// The files and directories the binary is built from, relative to the
-    /// crate's directory. Each is a path, not a pattern, and one that does
-    /// not exist when the build script runs is not watched.
+    /// The files and directories the binary is built from besides the
+    /// standard ones, relative to the crate's directory: an `assets`
+    /// directory read by `include_str!`, or another workspace crate's `src`.
+    /// `&[]` when there are none. Each is a path, not a pattern, and one that
+    /// does not exist when the build script runs is not watched.
+    ///
+    /// [`emit`] adds `Cargo.toml`, `Cargo.lock`, `build.rs`, `src`, and
+    /// `.gitignore` in the crate's directory, and `Cargo.toml`, `Cargo.lock`,
+    /// and `.gitignore` at [`Options::repo_root`].
     pub sources: &'a [&'a str],
     /// The repository root, relative to the crate's directory (`"."` for a
     /// crate at the repository root, `"../.."` for one under `crates/<name>/`).
@@ -44,7 +50,7 @@ pub struct Options<'a> {
 ///
 /// ```no_run
 /// build_commit::emit(&build_commit::Options {
-///     sources: &["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"],
+///     sources: &[],
 ///     repo_root: ".",
 ///     env_name: "CRATE_VERSION_WITH_BUILD",
 /// });
@@ -52,8 +58,8 @@ pub struct Options<'a> {
 ///
 /// # Panics
 ///
-/// Panics if `CARGO_PKG_VERSION` is not set in the environment, if
-/// [`Options::repo_root`] is empty, or if [`Options::sources`] is empty.
+/// Panics if `CARGO_PKG_VERSION` is not set in the environment, or if
+/// [`Options::repo_root`] is empty.
 pub fn emit(options: &Options) {
     // The calling crate's version, which cargo sets for its build script.
     // `env!` here would be build-commit's own.
@@ -64,10 +70,6 @@ pub fn emit(options: &Options) {
         "build_commit::Options::repo_root is empty; pass \".\" for a crate at the repository root",
     );
 
-    let status_query = build_id::status_query(options.sources).expect(
-        "build_commit::Options::sources is empty; list the files and directories the binary is built from",
-    );
-
     // A packaged copy (crates.io, an unpacked `.crate`) carries cargo's
     // `.cargo_vcs_info.json`. Check it before `.git` so a packaged copy
     // unpacked inside another repository still prints the bare version.
@@ -76,6 +78,8 @@ pub fn emit(options: &Options) {
         set(options.env_name, &version, &Source::Packaged);
         return;
     }
+
+    let sources = refs::all_sources(repo_root, options.sources);
 
     // Only the crate's own checkout (`.git` is a file in a worktree): git
     // run from anywhere else walks up to whatever repository is around it,
@@ -89,7 +93,7 @@ pub fn emit(options: &Options) {
         // Only the sources: with no watch, cargo re-runs the script on a
         // change to any file in the package. The first edit to one after a
         // `git init` looks again.
-        watch_sources(options.sources);
+        watch_sources(&sources);
         set(options.env_name, &version, &Source::Unknown);
         return;
     }
@@ -97,7 +101,7 @@ pub fn emit(options: &Options) {
     // Ahead of everything that can fail: a build that could not read git
     // has to run again once it can, to name its commit.
     watch_refs(&version, repo_root);
-    watch_sources(options.sources);
+    watch_sources(&sources);
 
     let sha = match git(["rev-parse", "--short", "HEAD"]) {
         Ok(sha) => sha,
@@ -110,7 +114,8 @@ pub fn emit(options: &Options) {
         }
     };
 
-    let status = git(status_query);
+    warn_of_an_inner_repository(repo_root);
+    let status = git(build_id::status_query(&sources));
     if let Err(reason) = &status {
         warn(&format!(
             "git could not compare the sources with HEAD ({reason}); --version marks the build -dirty"
@@ -187,7 +192,23 @@ fn watch_refs(version: &str, repo_root: &str) {
     }
 }
 
-fn watch_sources(sources: &[&str]) {
+/// Name the `repo_root` to set when git, run in the crate's directory, reads
+/// a repository inside the one at `repo_root` (a submodule). The sources at
+/// `repo_root` are outside it, so the status query fails on every build.
+fn warn_of_an_inner_repository(repo_root: &str) {
+    let Ok(up) = git(["rev-parse", "--show-cdup"]) else {
+        return;
+    };
+    let top_level = refs::top_level(&up);
+    let resolved = |path: &str| Path::new(path).canonicalize().ok();
+    if resolved(top_level) != resolved(repo_root) {
+        warn(&format!(
+            "the crate is in a git repository of its own, not the one at repo_root (\"{repo_root}\"); set repo_root to \"{top_level}\""
+        ));
+    }
+}
+
+fn watch_sources(sources: &[String]) {
     rerun_if_changed(refs::source_watches(sources, exists));
 }
 

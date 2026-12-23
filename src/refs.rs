@@ -6,6 +6,13 @@
 /// for each in this order.
 const REF_PATHS: [&str; 5] = ["HEAD", "packed-refs", "reftable", "refs/heads", "refs/tags"];
 
+/// What cargo builds any crate from, in the crate's own directory, and the
+/// ignore rules that decide which new files there count.
+const CRATE_SOURCES: [&str; 5] = ["Cargo.toml", "Cargo.lock", "build.rs", "src", ".gitignore"];
+
+/// The same at the repository root, for a member of a workspace there.
+const ROOT_SOURCES: [&str; 3] = ["Cargo.toml", "Cargo.lock", ".gitignore"];
+
 /// The `git rev-parse` arguments whose answer [`ref_watches`] reads, in
 /// the order it reads them: the common directory, then each path HEAD,
 /// the refs, the index, the repository's own ignore rules, and the release
@@ -75,6 +82,15 @@ pub(crate) fn repo_root(repo_root: &str) -> Option<&str> {
     (!repo_root.is_empty()).then_some(repo_root)
 }
 
+/// The top of the repository git reads, as a `repo_root`, from what
+/// `git rev-parse --show-cdup` printed: the way up, or nothing at the top.
+pub(crate) fn top_level(up: &str) -> &str {
+    match up.trim_end_matches('/') {
+        "" => ".",
+        up => up,
+    }
+}
+
 /// `path` under `repo_root`, relative to the crate's directory.
 pub(crate) fn under_root(repo_root: &str, path: &str) -> String {
     match repo_root.trim_end_matches(['/', '\\']) {
@@ -101,15 +117,26 @@ pub(crate) fn unread_watches(repo_root: &str, exists: impl Fn(&str) -> bool) -> 
         .collect()
 }
 
+/// Every source of the build, relative to the crate's directory: the
+/// standard inputs there and at `repo_root`, and what the caller `listed`.
+pub(crate) fn all_sources(repo_root: &str, listed: &[&str]) -> Vec<String> {
+    let mut sources: Vec<String> = CRATE_SOURCES
+        .iter()
+        .chain(listed)
+        .map(|path| path.to_string())
+        .chain(ROOT_SOURCES.map(|path| under_root(repo_root, path)))
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
 /// The `sources` to re-run on: those that exist, since cargo re-runs on
 /// every build for a path that does not.
-pub(crate) fn source_watches<'a>(
-    sources: &[&'a str],
-    exists: impl Fn(&str) -> bool,
-) -> Vec<&'a str> {
+pub(crate) fn source_watches(sources: &[String], exists: impl Fn(&str) -> bool) -> Vec<&str> {
     sources
         .iter()
-        .copied()
+        .map(String::as_str)
         .filter(|path| exists(path))
         .collect()
 }
@@ -287,6 +314,12 @@ mod tests {
     }
 
     #[test]
+    fn the_top_level_is_named_as_a_repo_root() {
+        assert_eq!(top_level(""), ".");
+        assert_eq!(top_level("../../"), "../..");
+    }
+
+    #[test]
     fn under_root_joins_paths_relative_to_the_crate() {
         assert_eq!(under_root(".", ".git"), ".git");
         assert_eq!(under_root("./", ".git"), ".git");
@@ -344,10 +377,52 @@ mod tests {
     }
 
     #[test]
+    fn a_crate_at_the_repository_root_has_the_standard_sources() {
+        assert_eq!(
+            all_sources(".", &[]),
+            [".gitignore", "Cargo.lock", "Cargo.toml", "build.rs", "src"]
+        );
+    }
+
+    #[test]
+    fn a_workspace_member_has_the_repository_roots_sources_too() {
+        assert_eq!(
+            all_sources("../..", &[]),
+            [
+                "../../.gitignore",
+                "../../Cargo.lock",
+                "../../Cargo.toml",
+                ".gitignore",
+                "Cargo.lock",
+                "Cargo.toml",
+                "build.rs",
+                "src",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_listed_source_joins_the_standard_ones_once() {
+        assert_eq!(
+            all_sources(".", &["src", "assets"]),
+            [
+                ".gitignore",
+                "Cargo.lock",
+                "Cargo.toml",
+                "assets",
+                "build.rs",
+                "src"
+            ]
+        );
+    }
+
+    #[test]
     fn a_source_that_does_not_exist_is_not_watched() {
         assert_eq!(
-            source_watches(&["src", ".gitignore", "build.rs"], |path| path
-                != ".gitignore"),
+            source_watches(
+                &["src", ".gitignore", "build.rs"].map(String::from),
+                |path| path != ".gitignore"
+            ),
             ["src", "build.rs"]
         );
     }
