@@ -28,8 +28,13 @@ repos:
       #   exclude: ^tests/fixtures/
       - id: trailing-whitespace
         name: Trim trailing whitespace
+      # prek's fixer opens every file for writing, changed or not, and the
+      # Claude Code sandbox denies writes to `.claude/settings.json`, so in
+      # a session the hook fails on that file ("Operation not permitted").
+      # The other two whitespace hooks pass on it.
       - id: end-of-file-fixer
         name: Fix end of files
+        exclude: ^\.claude/settings\.json$
       - id: mixed-line-ending
         name: Fix mixed line endings
 

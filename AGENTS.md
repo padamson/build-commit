@@ -62,10 +62,14 @@ install writes `.git/hooks`, which the sandbox protects. A commit made
 without the hook goes in unchecked and nothing reports it, so a session
 never says hooks ran on a commit it has not checked this way.
 
-Run `prek` as the first command of its own Bash call. `prek` is in the
-sandbox's `excludedCommands`, which match only the command that starts
-the call, so `git add -A && prek run --all-files` runs prek sandboxed and
-`end-of-file-fixer` fails opening `.claude/settings.json`.
+In a session `prek` and its hooks run inside the sandbox, whether prek
+is typed (`prek run --all-files`) or `git commit` starts it, and every
+hook passes there. `.claude/settings.json` lists `prek *` under
+`excludedCommands`, but managed settings that turn
+`allowUnsandboxedCommands` off make Claude Code ignore a repo's list.
+The one hook the sandbox stopped was `end-of-file-fixer`, which opens
+every file for writing and is denied on `.claude/settings.json`, so the
+hook excludes that file.
 
 ## Manual checks
 
