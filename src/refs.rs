@@ -131,6 +131,21 @@ pub(crate) fn all_sources(repo_root: &str, listed: &[&str]) -> Vec<String> {
     sources
 }
 
+/// The paths the caller `listed` that do not exist, for a warning. Not a
+/// standard source, which a crate can lack and [`all_sources`] adds anyway.
+pub(crate) fn missing_sources<'a>(
+    repo_root: &str,
+    listed: &[&'a str],
+    exists: impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    let standard = all_sources(repo_root, &[]);
+    listed
+        .iter()
+        .copied()
+        .filter(|path| !exists(path) && !standard.iter().any(|source| source == path))
+        .collect()
+}
+
 /// The `sources` to re-run on: those that exist, since cargo re-runs on
 /// every build for a path that does not.
 pub(crate) fn source_watches(sources: &[String], exists: impl Fn(&str) -> bool) -> Vec<&str> {
@@ -413,6 +428,17 @@ mod tests {
                 "build.rs",
                 "src"
             ]
+        );
+    }
+
+    // A list written for 0.1.0 names the standard sources itself.
+    #[test]
+    fn a_listed_source_is_missing_unless_it_exists_or_is_standard() {
+        let listed = ["Cargo.lock", "../../.gitignore", "scr", "assets"];
+
+        assert_eq!(
+            missing_sources("../..", &listed, |path| path == "assets"),
+            ["scr"]
         );
     }
 

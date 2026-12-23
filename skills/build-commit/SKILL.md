@@ -3,7 +3,7 @@ name: build-commit
 description: Use when a Rust CLI's --version should name the git commit it was built from, when a build.rs calls build_commit, or when replacing a hand-copied build.rs, build/build_id.rs, and build/git_location.rs recipe with the build-commit build-dependency; covers the source list, the release check, and why a bare version means the release.
 license: MIT OR Apache-2.0
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # build-commit
@@ -54,6 +54,8 @@ every other build identifies its source.**
   then `-dirty`, the release included.
 - **Passing globs in `sources`.** Each entry is a literal path relative to
   the crate's directory (`--literal-pathspecs`).
+- **Ignoring a warning that `sources` lists a path that does not exist.**
+  Edits to the path you meant go unmarked. Fix the typo, or drop the entry.
 - **Passing an empty `repo_root`.** It panics during the build script.
 - **Wrong `repo_root` in a workspace member.** A member crate's `build.rs`
   runs in the member directory, so `repo_root` must point to the root of

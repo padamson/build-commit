@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- A build warning names each path in `Options::sources` that does not exist, such as a typo. (Not the standard inputs below, which a crate can lack.)
+
 ### Changed
 
 - `emit` adds the standard build inputs to `Options::sources` itself: `Cargo.toml`, `Cargo.lock`, `build.rs`, `src`, and `.gitignore` in the crate's directory, and `Cargo.toml`, `Cargo.lock`, and `.gitignore` at `repo_root`. Require `"0.1.1"`, then list only a crate's other inputs, or pass `&[]` (which used to panic). An existing list that names the standard ones still works, but one that left some out can now print `-dirty` where it did not before (a `Cargo.lock` that is neither committed nor ignored does so on every build).

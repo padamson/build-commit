@@ -91,7 +91,8 @@ at the release tag into `-dirty`, and nothing reports one you left out.
 Each entry in `sources` is passed to git as a literal path, not a glob.
 An empty `repo_root` panics during the build script. A source path that
 does not exist when `build.rs` runs is not watched (cargo re-runs a build
-script on every build for a missing `rerun-if-changed` path).
+script on every build for a missing `rerun-if-changed` path), and a build
+warning names it unless it is one of the standard inputs above.
 
 ### Verifying a release
 

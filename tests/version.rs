@@ -515,3 +515,28 @@ fn a_workspace_member_builds_without_a_warning() {
 
     assert_eq!(ws.build_warnings_with(&[]), Vec::<String>::new());
 }
+
+// The fixture lists `.cargo/config.toml` and never writes it. A typo in a
+// path looks the same, and leaves the real one out of the sources.
+#[test]
+fn a_listed_source_that_does_not_exist_is_named_in_a_warning() {
+    let scratch = Scratch::committed();
+
+    let warnings = scratch.build_warnings_with(&[]);
+
+    assert!(
+        warnings
+            .iter()
+            .any(|line| line.contains("\".cargo/config.toml\"")),
+        "a warning names the missing path; got {warnings:#?}"
+    );
+}
+
+// `cargo package` can leave out a file only the repository needs.
+#[test]
+fn a_packaged_copy_does_not_warn_of_a_missing_source() {
+    let scratch = Scratch::new("crate");
+    std::fs::write(scratch.dir.join(".cargo_vcs_info.json"), "{}\n").unwrap();
+
+    assert_eq!(scratch.build_warnings_with(&[]), Vec::<String>::new());
+}

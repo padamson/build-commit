@@ -19,7 +19,7 @@ pub fn emit(options: &Options);
   no others. (Requires 0.1.1; 0.1.0 adds none of these.)
   Paths that do not exist when `build.rs` runs are skipped from
   `cargo:rerun-if-changed` so cargo does not re-run the script on every
-  build.
+  build, and a `cargo:warning` names each one that `emit` does not add itself.
 - `repo_root`: repository root relative to the crate's directory (`"."` at
   the repo root, `"../.."` under `crates/<name>/`). Panics if empty.
 - `env_name`: environment variable exported via `cargo:rustc-env` and read

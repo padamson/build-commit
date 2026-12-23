@@ -29,7 +29,8 @@ pub struct Options<'a> {
     /// standard ones, relative to the crate's directory: an `assets`
     /// directory read by `include_str!`, or another workspace crate's `src`.
     /// `&[]` when there are none. Each is a path, not a pattern, and one that
-    /// does not exist when the build script runs is not watched.
+    /// does not exist when the build script runs is not watched, and a
+    /// warning names it unless it is one that [`emit`] adds.
     ///
     /// [`emit`] adds `Cargo.toml`, `Cargo.lock`, `build.rs`, `src`, and
     /// `.gitignore` in the crate's directory, and `Cargo.toml`, `Cargo.lock`,
@@ -79,6 +80,11 @@ pub fn emit(options: &Options) {
         return;
     }
 
+    for path in refs::missing_sources(repo_root, options.sources, exists) {
+        warn(&format!(
+            "sources lists \"{path}\", which does not exist relative to the crate's directory; --version cannot see edits to it"
+        ));
+    }
     let sources = refs::all_sources(repo_root, options.sources);
 
     // Only the crate's own checkout (`.git` is a file in a worktree): git
