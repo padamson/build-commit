@@ -22,27 +22,19 @@ jobs:
     # The pre-commit hook of the same name is per-clone and opt-in, so a
     # hookless clone or a `--no-verify` commit would ship a skill edit
     # without the version bump installed consumers key their updates on.
-    # Same script, run against the PR base or the tip before the push.
+    # Same script as the hook, from rust-ci-workflows, run against the PR
+    # base or the tip before the push. A push with no reachable base (first
+    # push, manual run) passes; a pull request whose base does not resolve
+    # fails.
+    # The guard reads local history only, so the checkout keeps no token in
+    # `.git/config` for the remote step to find.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Compute diff base
-        id: base
-        uses: ./.github/actions/diff-base
-
-      # The script treats an unusable ref as an error; skipping when there
-      # is nothing to compare against is this job's call, not the script's.
-      - name: Check the skill version against the base
-        env:
-          BASE: ${{ steps.base.outputs.ref }}
-        run: |
-          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "No reachable base (first push, manual run, or rewritten history); nothing to compare."
-            exit 0
-          fi
-          scripts/check-skill-version-bumped.sh --base "$BASE"
+      - uses: padamson/rust-ci-workflows/actions/skill-version@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
   msrv:
     name: MSRV Check
@@ -67,8 +59,12 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Nothing here talks to the remote, so the checkout keeps no token in
+    # `.git/config` for the build scripts or the sibling-reqs action to find.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -89,9 +85,8 @@ jobs:
 
       # A stale sibling requirement is wrong from the commit that leaves
       # it. Checked only on the release tag, it would fail once the tag is
-      # public. No-op in a single-crate repo.
-      - name: Check the workspace siblings' required versions
-        run: scripts/check-sibling-reqs.sh
+      # public. Same script as the hook. No-op in a single-crate repo.
+      - uses: padamson/rust-ci-workflows/actions/sibling-reqs@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
       # nextest does not run doctests, so this is its own step. The
       # crate keeps at least one doctest (`emit` has one),

@@ -80,10 +80,13 @@ updates:
     # hand merge from its first push. Inside the group it would hold every
     # other bump with it.
     #
-    # The padamson/rust-ci-workflows pin stays in the group and auto-merges,
-    # though its required checks are the new shared workflows judging their
-    # own bump. Those workflows get no secrets and read-only permissions,
-    # so a bad release could weaken a gate but not reach the App's key.
+    # The padamson/rust-ci-workflows pins stay in the group and auto-merge,
+    # though their required checks are the new shared workflows judging
+    # their own bump. Those workflows, the `skill-version` and
+    # `sibling-reqs` steps in test.yml, and the `sibling-reqs` step in
+    # release.yml's `Release references` job get no secrets and a
+    # read-only token, so a bad release could weaken a gate but not reach
+    # the App's key.
     # The review happens once, in rust-ci-workflows, whose Dependabot PRs
     # merge by hand and whose release tags only an admin can push.
     groups:
@@ -93,9 +96,19 @@ updates:
         exclude-patterns:
           - "actions/create-github-app-token"
 
-  # Hook revs in .pre-commit-config.yaml, cargo-lockpatrol's among them.
-  # cargo-lockpatrol's hook rev moves here, its monitor and CI gate pins in
-  # the actions PR above, so they can sit a release apart for a while.
+  # Hook revs in .pre-commit-config.yaml: cargo-lockpatrol's and
+  # rust-ci-workflows' move here, their CI pins in the actions PR above, so
+  # they can sit a release apart for a while. These auto-merge too, and a
+  # hook runs on a developer's machine with their environment (a commit
+  # from a plain terminal runs it with no sandbox), so an auto-merged bump
+  # trusts the publisher further than an actions bump does. Both are
+  # repos whose release tags only an admin can push (a `release tags`
+  # ruleset), so a new rev is a release their owner cut. The `hooks` group
+  # names only those two, so a hook from anyone else gets a PR of its own,
+  # which dependabot-auto-merge.yml holds for a hand merge; in the group it
+  # would hold the two with it. The hold step lists the same two URLs:
+  # change both together. The file checks are prek's `builtin` hooks, which
+  # have no rev and which Dependabot passes over.
   # Only default-days, as for github-actions.
   - package-ecosystem: "pre-commit"
     directory: "/"
@@ -110,4 +123,5 @@ updates:
     groups:
       hooks:
         patterns:
-          - "*"
+          - "https://github.com/padamson/cargo-lockpatrol"
+          - "https://github.com/padamson/rust-ci-workflows"

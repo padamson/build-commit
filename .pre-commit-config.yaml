@@ -5,8 +5,11 @@
 fail_fast: true
 
 repos:
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+  # prek's own implementations of the pre-commit/pre-commit-hooks checks,
+  # built into the prek binary, so nothing is cloned and no third party's
+  # code runs on a commit. `builtin` is prek's, which this repo requires;
+  # plain pre-commit cannot read this block.
+  - repo: builtin
     hooks:
       - id: check-yaml
         name: Check YAML syntax
@@ -107,30 +110,26 @@ repos:
         pass_filenames: false
         files: (Cargo\.toml$|Cargo\.lock$|^supply-chain/)
 
-      # A publishable crate that requires a workspace sibling at anything
-      # but the sibling's full current version otherwise fails only on the
-      # release tag. The Lint job and `release.yml` run the same script.
-      # Needs jq on PATH. No-op in a single-crate repo.
-      - id: sibling-reqs
-        name: sibling requirements current
-        description: Each publishable crate requires its workspace siblings at their full current versions
-        entry: ./scripts/check-sibling-reqs.sh
-        language: system
-        pass_filenames: false
-        files: (Cargo\.toml|^scripts/check-sibling-reqs\.sh)$
-
-      # A shipped skill's `metadata.version` is the only version an
-      # installed copy carries: `npx skills add` copies and compares
-      # nothing, so a content edit that leaves it alone is invisible to
-      # every consumer. The `Skill version guard` CI job runs the same
-      # script against the PR base.
+  # Two checks from rust-ci-workflows, each also run in CI through the
+  # action of the same name. Dependabot's pre-commit entry moves this rev
+  # and its actions group moves the CI pins, so they can sit a release
+  # apart for a while.
+  #
+  # skill-version-bumped: a shipped skill's `metadata.version` is the only
+  # version an installed copy carries: `npx skills add` copies and
+  # compares nothing, so a content edit that leaves it alone is invisible
+  # to every consumer. The `Skill version guard` job runs it against the
+  # PR base.
+  #
+  # sibling-reqs: a publishable crate that requires a workspace sibling at
+  # anything but the sibling's full current version otherwise fails only
+  # on the release tag. The Lint job and `release.yml` run it too. Needs
+  # jq on PATH. No-op in a single-crate repo.
+  - repo: https://github.com/padamson/rust-ci-workflows
+    rev: 89ca2bda276c0afac57ae84c5354eb3e981c95e8  # frozen: v0.5.0
+    hooks:
       - id: skill-version-bumped
-        name: skill version bumped
-        description: Skill edits must bump the version consumers compare against
-        entry: ./scripts/check-skill-version-bumped.sh
-        language: system
-        pass_filenames: false
-        files: ^skills/
+      - id: sibling-reqs
 
   # Builds the binary at the pinned rev (prek runs `cargo install`). Keep
   # it at the release the monitor and the CI gate run. Needs cargo-deny on

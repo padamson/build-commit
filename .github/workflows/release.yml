@@ -28,8 +28,30 @@ jobs:
     timeout-minutes: 10
     outputs:
       binary: ${{ steps.binary.outputs.name }}
+    # Nothing here talks to the remote, so the checkout keeps no token in
+    # `.git/config` for the sibling-reqs action to find.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # The binary the build jobs archive: the first binary target of a
+      # publishable crate, or empty for a library crate, which releases
+      # with no archives. Read once here, where jq is known to be on the
+      # runner.
+      #
+      # First after the checkout, ahead of every other action step: an
+      # action can write `$GITHUB_ENV` or `$GITHUB_PATH` and change what any
+      # later step runs, and this step's output names what the release
+      # builds and attests. Add new `uses:` steps below it.
+      - name: Find the binary to archive
+        id: binary
+        run: |
+          set -euo pipefail
+          name=$(cargo metadata --no-deps --format-version 1 \
+                   | jq -r '[.packages[] | select(.publish != []) | .targets[] | select(.kind | index("bin")) | .name] | first // empty')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "binary to archive: ${name:-none (library crate)}"
 
       # A tag whose version no publishable crate carries is a release whose
       # Cargo.toml bump was forgotten. Without this, the publish step would
@@ -45,26 +67,32 @@ jobs:
             exit 1
           fi
 
-      # Each publishable crate must require each workspace sibling at that
-      # sibling's full current version. The script says why, and why every
-      # publishable crate is checked and not only those at the tag's
-      # version. The prek hook and `test.yml` run it on every commit, so
-      # this run on the tag is the backstop.
-      - name: Check the workspace siblings' required versions
-        run: scripts/check-sibling-reqs.sh
+      # The `release` job reads the version's section with parse-changelog,
+      # but it runs after the publish, so a section it cannot read (missing,
+      # duplicated, or under the wrong heading) would put the crate on
+      # crates.io with no GitHub Release. The same parser runs here first.
+      #
+      # Every install-action step sets `fallback: none`. The default,
+      # `cargo-binstall`, checks no checksum, and it quietly installs a
+      # tool missing from the action's manifest instead of failing. If a
+      # step fails as "not supported", install that tool with `cargo
+      # install --locked` (and `--force` after a cache step that restores
+      # `~/.cargo/bin`) rather than delete the line.
+      - name: Install parse-changelog
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: parse-changelog
+          fallback: none
 
-      # The binary the build jobs archive: the first binary target of a
-      # publishable crate, or empty for a library crate, which releases
-      # with no archives. Read once here, where jq is known to be on the
-      # runner.
-      - name: Find the binary to archive
-        id: binary
-        run: |
-          set -euo pipefail
-          name=$(cargo metadata --no-deps --format-version 1 \
-                   | jq -r '[.packages[] | select(.publish != []) | .targets[] | select(.kind | index("bin")) | .name] | first // empty')
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "binary to archive: ${name:-none (library crate)}"
+      - name: Check the CHANGELOG has the version's section
+        run: parse-changelog CHANGELOG.md "${GITHUB_REF_NAME#v}" > /dev/null
+
+      # Each publishable crate must require each workspace sibling at that
+      # sibling's full current version. The script, in rust-ci-workflows,
+      # says why, and why every publishable crate is checked and not only
+      # those at the tag's version. The prek hook and `test.yml` run it on
+      # every commit, so this run on the tag is the backstop.
+      - uses: padamson/rust-ci-workflows/actions/sibling-reqs@89ca2bda276c0afac57ae84c5354eb3e981c95e8 # v0.5.0
 
   # Each publishable crate against its latest crates.io release: a breaking
   # change under a version that does not allow one fails here, before
@@ -82,12 +110,6 @@ jobs:
         with:
           toolchain: stable
 
-      # Every install-action step sets `fallback: none`. The default,
-      # `cargo-binstall`, checks no checksum, and it quietly installs a
-      # tool missing from the action's manifest instead of failing. If a
-      # step fails as "not supported", install that tool with `cargo
-      # install --locked` (and `--force` after a cache step that restores
-      # `~/.cargo/bin`) rather than delete the line.
       - name: Install cargo-semver-checks
         uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:

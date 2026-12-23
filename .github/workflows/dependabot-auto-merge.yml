@@ -2,8 +2,9 @@ name: Dependabot auto-merge
 
 # Dependabot opens PRs but never merges them. This enables auto-merge on
 # every Dependabot PR so it merges once the required status checks pass,
-# except a PR that edits this file or one whose latest push someone else
-# made (both below). Applies to all update types
+# except a PR that edits this file, one that bumps a pre-commit hook from
+# an untrusted publisher, or one whose latest push someone else made (all
+# below). Applies to all update types
 # (major, minor, patch); the status checks are the gate, so a bump that
 # breaks the build simply won't merge. Every job that should block a bump
 # must be a required status check.
@@ -22,7 +23,11 @@ name: Dependabot auto-merge
 # secrets a Dependabot-triggered run can read. It must not be allowed to
 # bypass branch protection, or its merges would skip the required checks.
 #
-# The one exception is a PR that edits this file, which is merged by hand.
+# A pre-commit bump is held too unless every hook it bumps is
+# cargo-lockpatrol's or rust-ci-workflows' (dependabot.yml's `hooks` group
+# says why those two).
+#
+# The other exception is a PR that edits this file, which is merged by hand.
 # A pull_request run takes the workflow and its action pins from the PR's
 # merge ref, so a bump of create-github-app-token would otherwise run the
 # new release with the App's private key before anyone reviewed it, and
@@ -86,11 +91,20 @@ jobs:
       # too. A renamed file counts under its old name as well. The failure is
       # deliberate, and the check is required: a red check of this name on
       # the PR blocks the merge and says it waits on a person.
-      - name: Fail when the PR edits dependabot-auto-merge.yml
+      #
+      # A PR that edits a .pre-commit-config.yaml (or .yml, anywhere in the
+      # tree) bumps hooks, named in the `dependency-name:` lines Dependabot
+      # writes into its commit message (the record dependabot/fetch-metadata
+      # reads). Each line is taken whole, so an odd value is held rather than
+      # dropped, and the PR passes only when every name is one of the two
+      # trusted hooks, so a stray extra line can only hold it. The list
+      # matches dependabot.yml's `hooks` group; change both together.
+      - name: Fail when the PR edits this workflow or bumps an untrusted hook
         run: |
           files="$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" --jq '{count: (.files | length), names: [(.files // [])[] | .filename, (.previous_filename // empty)]}')"
           count="$(jq '.count' <<<"$files")"
           edits="$(jq 'any(.names[]; . == ".github/workflows/dependabot-auto-merge.yml")' <<<"$files")"
+          hooks="$(jq 'any(.names[]; test("(^|/)\\.pre-commit-config\\.ya?ml$"))' <<<"$files")"
           if ! [ "$count" -gt 0 ]; then
             echo "::error::The compare lists no files, so it cannot show whether this PR edits dependabot-auto-merge.yml. Review the PR and merge it by hand."
             exit 1
@@ -103,6 +117,26 @@ jobs:
             echo "::error::This PR edits dependabot-auto-merge.yml. Review the bump and merge it by hand."
             exit 1
           fi
+          if [ "$hooks" = false ]; then
+            exit 0
+          fi
+          message="$(gh api "repos/$REPO/commits/$HEAD_SHA" --jq '.commit.message')"
+          names="$(sed -n 's/^- dependency-name: //p' <<<"$message")"
+          if [ -z "$names" ]; then
+            echo "::error::The head commit lists no dependency names, so it cannot show which hooks this PR bumps. Review the PR and merge it by hand."
+            exit 1
+          fi
+          held=0
+          while IFS= read -r name; do
+            case "$name" in
+              https://github.com/padamson/cargo-lockpatrol|https://github.com/padamson/rust-ci-workflows) ;;
+              *)
+                echo "::error::This PR bumps the hook $name, whose publisher is not trusted to auto-merge. Review the bump and merge it by hand."
+                held=1
+                ;;
+            esac
+          done <<<"$names"
+          exit "$held"
         env:
           REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
